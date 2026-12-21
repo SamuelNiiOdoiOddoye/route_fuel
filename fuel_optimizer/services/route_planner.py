@@ -157,9 +157,40 @@ def plan_route(
             for station in positioned_stations
             if station.get("retail_price") is not None
         ]
+        price_source_description = (
+            "Median assessment-dataset price among stations positioned along this route."
+        )
+        if not route_prices:
+            route_prices = [
+                float(station["retail_price"])
+                for station in usable_stations
+                if station.get("retail_price") is not None
+            ]
+            price_source_description = (
+                "Median assessment-dataset price across usable stations; "
+                "no priced station was positioned along this route."
+            )
+
         reference_price = median(route_prices) if route_prices else None
         estimated_consumed_fuel_cost = (
             round(expected_fuel * reference_price, 2)
+            if reference_price is not None
+            else None
+        )
+        first_stop_distance = (
+            fuel_stop_plan.get("planned_stops", [{}])[0].get(
+                "route_distance_miles",
+                distance_miles,
+            )
+            if fuel_stop_plan.get("planned_stops")
+            else distance_miles
+        )
+        starting_fuel_consumed = min(
+            current_fuel_gallons,
+            first_stop_distance / mpg_estimates["average_mpg"],
+        )
+        estimated_starting_fuel_cost = (
+            round(starting_fuel_consumed * reference_price, 2)
             if reference_price is not None
             else None
         )
@@ -266,21 +297,23 @@ def plan_route(
             },
             "fuel_cost_estimates": {
                 "estimated_cost_of_fuel_consumed": estimated_consumed_fuel_cost,
+                "estimated_starting_fuel_consumed_gallons": round(
+                    starting_fuel_consumed,
+                    2,
+                ),
+                "estimated_cost_of_starting_fuel_consumed": estimated_starting_fuel_cost,
                 "reference_price_per_gallon": (
                     round(reference_price, 4)
                     if reference_price is not None
                     else None
                 ),
-                "price_basis": (
-                    "Median assessment-dataset price among stations "
-                    "positioned along this route."
-                ),
+                "price_basis": price_source_description,
                 "note": (
-                    "This estimates the value of all fuel consumed, "
-                    "including fuel already in the tank. It is not a "
-                    "record of the historical price paid for starting fuel. "
-                    "Fuel purchases at planned stops are reported separately "
-                    "in fuel_stop_plan.summary.estimated_fuel_cost."
+                    "These are market-price estimates for all fuel consumed "
+                    "and the portion consumed from the starting tank. They "
+                    "are not historical receipt values. Fuel purchases at "
+                    "planned stops are reported separately in "
+                    "fuel_stop_plan.summary.estimated_fuel_cost."
                 ),
             },
             "fuel_stop_plan": fuel_stop_plan,
