@@ -4,6 +4,15 @@ Tests for the fuel-stop optimization service.
 
 Synthetic station records are used so these tests do not depend
 on external APIs or unverified real-world station locations.
+
+The tests cover:
+- Requested stop counts and station price preferences.
+- Fuel safety using conservative MPG estimates.
+- Destination fuel reserves.
+- Alternative station recommendations.
+- Fallback when the requested stop count is not feasible.
+- Journeys that can safely be completed without refuelling.
+- Journeys that cannot safely be completed with available fuel.
 """
 
 from django.test import SimpleTestCase
@@ -19,7 +28,7 @@ class StopOptimizerTests(SimpleTestCase):
 
     def setUp(self):
         # Synthetic stations positioned along a 300-mile route.
-        # Prices represent the original dataset price field.
+        # Prices represent the original assessment dataset price field.
         self.stations = [
             {
                 "station_id": 1,
@@ -103,8 +112,7 @@ class StopOptimizerTests(SimpleTestCase):
 
         selected_station = result["planned_stops"][0]
 
-        # Station B is cheaper, but is it reachable and useful?
-        # The selected station must satisfy the actual fuel plan.
+        # The selected station must be both useful and reachable.
         self.assertLessEqual(
             selected_station["retail_price"],
             3.0,
@@ -224,15 +232,80 @@ class StopOptimizerTests(SimpleTestCase):
         self.assertFalse(result["feasible"])
         self.assertEqual(result["planned_stops"], [])
 
-    def test_no_stops_are_returned_when_no_station_is_available(self):
-        """No accepted stations should not produce invented stops."""
+    def test_falls_back_to_zero_stops_when_journey_is_safe(self):
+        """
+        A requested stop count should fall back to zero when the vehicle
+        can safely complete the journey without refuelling.
+        """
 
         result = self.optimize(
             stations=[],
-            target_stop_count=1,
+            route_distance_miles=196.0,
+            current_fuel_gallons=10.0,
+            target_stop_count=3,
+        )
+
+        self.assertTrue(result["feasible"])
+        self.assertEqual(result["target_stop_count"], 3)
+        self.assertEqual(result["recommended_stop_count"], 0)
+        self.assertFalse(result["target_was_met"])
+        self.assertTrue(result["adjustment_required"])
+
+        self.assertEqual(result["planned_stops"], [])
+        self.assertEqual(result["alternatives"], [])
+
+        self.assertEqual(result["summary"]["stop_count"], 0)
+        self.assertEqual(
+            result["summary"]["total_purchase_gallons"],
+            0.0,
+        )
+
+        # Conservative fuel estimates must preserve the destination reserve.
+        self.assertGreaterEqual(
+            result["summary"]["estimated_arrival_fuel_gallons"],
+            1.5,
+        )
+
+    def test_accepts_zero_stops_when_driver_requests_zero(self):
+        """A safe direct journey should meet an explicit zero-stop request."""
+
+        result = self.optimize(
+            stations=[],
+            route_distance_miles=196.0,
+            current_fuel_gallons=10.0,
+            target_stop_count=0,
+        )
+
+        self.assertTrue(result["feasible"])
+        self.assertEqual(result["target_stop_count"], 0)
+        self.assertEqual(result["recommended_stop_count"], 0)
+        self.assertTrue(result["target_was_met"])
+        self.assertFalse(result["adjustment_required"])
+
+        self.assertEqual(result["planned_stops"], [])
+        self.assertEqual(result["alternatives"], [])
+        self.assertEqual(result["summary"]["stop_count"], 0)
+
+        self.assertGreaterEqual(
+            result["summary"]["estimated_arrival_fuel_gallons"],
+            1.5,
+        )
+
+    def test_rejects_unsafe_journey_when_no_stations_are_available(self):
+        """
+        The optimizer must reject a journey when available fuel cannot
+        cover the route and no usable refuelling stations exist.
+        """
+
+        result = self.optimize(
+            stations=[],
+            route_distance_miles=300.0,
+            current_fuel_gallons=10.0,
+            target_stop_count=0,
         )
 
         self.assertFalse(result["feasible"])
+        self.assertIsNone(result["recommended_stop_count"])
         self.assertEqual(result["planned_stops"], [])
 
     def test_station_without_dataset_price_is_rejected(self):
