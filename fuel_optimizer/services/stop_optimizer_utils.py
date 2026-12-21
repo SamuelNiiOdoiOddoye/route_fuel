@@ -4,6 +4,10 @@ import math
 from decimal import Decimal, ROUND_CEILING
 from typing import Any
 
+from fuel_optimizer.services.fuel_calculator import (
+    MINIMUM_FUEL_RESERVE_GALLONS,
+)
+
 
 # Small tolerance for floating-point comparisons at fuel-reserve boundaries.
 FUEL_COMPARISON_TOLERANCE = 1e-9
@@ -11,11 +15,29 @@ FUEL_COMPARISON_TOLERANCE = 1e-9
 # Fuel purchases are reported to two decimal places.
 PURCHASE_PRECISION = Decimal("0.01")
 
-# Bound combinatorial search work for predictable request latency.
-MAX_PLAN_COMBINATIONS = 50000
-
 # Return a concise set of backups rather than overwhelming the API response.
 MAX_ALTERNATIVES_PER_STOP = 5
+
+
+def normal_intermediate_arrival_fuel(
+    route_distance_miles: float,
+    current_fuel_gallons: float,
+    lower_mpg: float,
+) -> float:
+    """Return the deterministic arrival fuel after a prior refuelling stop.
+
+    Each intermediate purchase is rounded upward to 0.01 gallons. The
+    resulting surplus is the cumulative fuel remainder modulo one cent.
+    Therefore, after at least one stop, arrival fuel depends on cumulative
+    route distance and starting fuel, not on the selected earlier stations.
+    """
+    unrefuelled_fuel = (
+        current_fuel_gallons - route_distance_miles / lower_mpg
+    )
+    remainder = (
+        unrefuelled_fuel - MINIMUM_FUEL_RESERVE_GALLONS
+    ) % 0.01
+    return MINIMUM_FUEL_RESERVE_GALLONS + remainder
 
 
 def round_purchase_up(quantity: float) -> float:

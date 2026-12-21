@@ -79,7 +79,7 @@ Expected consumption uses average MPG. Reachability and reserve checks use lower
 
 - If `target_stop_count` is supplied, the optimizer tries that count first. If it is infeasible, it checks the nearest feasible count, preferring the lower count when two counts are equally close.
 - If `target_stop_count` is omitted or `null`, the optimizer compares feasible counts and selects the best-ranked plan found.
-- The search checks at most eight stops and samples at most 50,000 combinations for each stop count. When the full combination space is larger, the result is the best plan found in the bounded sample, not a mathematical guarantee of the global optimum.
+- The optimizer models route-ordered stations as a directed acyclic graph and uses exact dynamic programming. With no requested stop count, it finds the globally best feasible path in O(E), where E is the number of fuel-reachable station transitions. With a requested count, a bitset reachability pass identifies the nearest feasible count, then a layered dynamic program finds the exact best plan for that count in O(K × E), where K is the selected stop count. There is no eight-stop cap or sampled-combination cutoff. The guarantee is exact over the supplied positioned-station dataset and the stated fuel model; it cannot compensate for missing stations or inaccurate, unverified coordinates.
 - `cheapest` ranks by estimated stop-purchase cost; `moderate` prefers station prices near the median of positioned candidates; `expensive` prefers higher-priced stations; `no_preference` ranks by detour distance.
 - Fuel safety is a hard constraint and takes priority over price preference.
 

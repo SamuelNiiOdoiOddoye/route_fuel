@@ -37,8 +37,9 @@ def optimize_fuel_stops(
     """Return the best safe fuel-stop plan for a validated route.
 
     A supplied stop count is treated as a target. When it is omitted,
-    the bounded search compares feasible counts and applies the selected
-    price preference. Conservative MPG is always used for safety checks.
+    exact dynamic programming selects the globally best feasible path
+    under the selected preference. Conservative MPG is always used for
+    safety checks.
     """
     inputs = validate_optimizer_inputs(
         route_distance_miles=route_distance_miles,
