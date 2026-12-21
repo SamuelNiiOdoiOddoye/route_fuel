@@ -1,5 +1,6 @@
 """Validate station candidates and evaluate fuel-safe stop sequences."""
 
+import math
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -9,6 +10,7 @@ from fuel_optimizer.services.fuel_calculator import (
 from fuel_optimizer.services.stop_optimizer_utils import (
     FUEL_COMPARISON_TOLERANCE,
     StopOptimizationError,
+    finite_number as _number,
     round_purchase_up,
 )
 
