@@ -308,6 +308,7 @@ route_fuel/
 │   │   ├── geocoding.py         # Geoapify address lookup
 │   │   ├── geoapify.py          # Geoapify driving-route adapter
 │   │   ├── station_data.py      # Eligible priced-station snapshot
+│   │   ├── cache_invalidation.py # Shared invalidation for bulk imports
 │   │   ├── route_geometry.py    # Project station coordinates onto route
 │   │   ├── fuel_calculator.py   # Fuel, MPG, range and reserve calculations
 │   │   ├── stop_optimizer.py    # Optimizer orchestration
@@ -317,7 +318,10 @@ route_fuel/
 │   │   ├── stop_alternatives.py
 │   │   ├── route_costs.py
 │   │   ├── route_map.py
-│   │   └── route_response.py
+│   │   ├── route_response.py
+│   │   ├── match_osm_candidates.py
+│   │   ├── filter_osm_candidates_by_state.py
+│   │   └── import_osm_candidates.py
 │   └── test_*.py / tests.py     # Automated tests
 ├── data/osm/                   # Local OSM source/preparation files (not included)
 ├── fuel-prices-for-be-assessment.csv
