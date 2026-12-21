@@ -245,7 +245,7 @@ class ExactStopPlanSearchTests(SimpleTestCase):
 
     def test_intermediate_arrival_remainder_is_path_independent(self):
         """Cent rounding gives the same arrival fuel for any prior stop."""
-        current_fuel = 12.37
+        current_fuel = 2.5
         lower_mpg = 9.5
         route_distances = (12.3, 29.7, 46.2, 83.9)
 
