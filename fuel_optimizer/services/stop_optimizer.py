@@ -16,7 +16,6 @@ from fuel_optimizer.services.stop_optimizer_response import (
     build_feasible_plan_response,
     build_infeasible_plan_response,
 )
-from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
 from fuel_optimizer.services.stop_optimizer_validation import (
     validate_optimizer_inputs,
 )
