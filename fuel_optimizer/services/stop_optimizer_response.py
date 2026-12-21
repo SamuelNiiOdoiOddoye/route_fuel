@@ -66,6 +66,12 @@ def _build_plan_message(
 ) -> str:
     """Explain whether the stop count was automatic, met, or adjusted."""
     if target_stop_count is None:
+        if price_preference == "cheapest":
+            return (
+                "Automatically selected the optimal feasible "
+                f"lowest-cost plan with {selected_count} fuel stops."
+            )
+
         return (
             "Automatically selected the optimal feasible plan under the "
             f"{price_preference} preference with {selected_count} fuel stops."
