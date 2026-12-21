@@ -22,6 +22,7 @@ from fuel_optimizer.services.fuel_calculator import (
 from fuel_optimizer.services.stop_optimizer_utils import (
     FUEL_COMPARISON_TOLERANCE,
     StopOptimizationError,
+    normal_intermediate_arrival_fuel,
     round_purchase_up,
 )
 from fuel_optimizer.services.stop_plan_evaluation import _evaluate_plan
@@ -65,32 +66,6 @@ def _reconstruct_path(path_node: _PathNode | None) -> tuple[int, ...]:
         current = current.previous
     path.reverse()
     return tuple(path)
-
-
-def _normal_arrival_fuel(
-    route_distance_miles: float,
-    current_fuel_gallons: float,
-    lower_mpg: float,
-) -> float:
-    """Calculate fuel on arrival after at least one preceding refuel stop.
-
-    Every intermediate purchase is rounded upward to 0.01 gallons. The
-    resulting surplus is the cumulative fuel remainder modulo 0.01 gallons.
-    It is independent of which earlier stations were selected.
-    """
-    unrefuelled_fuel = (
-        current_fuel_gallons - route_distance_miles / lower_mpg
-    )
-    remainder = (
-        unrefuelled_fuel - MINIMUM_FUEL_RESERVE_GALLONS
-    ) % 0.01
-
-    # Snap only values effectively equal to zero; a remainder near one cent
-    # is real surplus created by a very small positive purchase.
-    if remainder < FUEL_COMPARISON_TOLERANCE:
-        remainder = 0.0
-
-    return MINIMUM_FUEL_RESERVE_GALLONS + remainder
 
 
 def _purchase_quantity(
@@ -263,7 +238,7 @@ def _feasible_stop_counts(
         lower_mpg=lower_mpg,
     )
     normal_arrivals = [
-        _normal_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
+        normal_intermediate_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
         for distance in route_distances
     ]
 
