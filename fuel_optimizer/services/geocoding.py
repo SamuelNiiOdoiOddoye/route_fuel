@@ -1,6 +1,9 @@
 
+import hashlib
+
 import requests
 from django.conf import settings
+from django.core.cache import cache
 
 
 GEOCODING_URL = "https://api.geoapify.com/v1/geocode/search"
@@ -17,6 +20,13 @@ def geocode_address(address: str) -> dict:
 
     Returns latitude, longitude, and formatted address.
     """
+
+    cache_key = "route_fuel:geocode:" + hashlib.sha256(
+        address.strip().casefold().encode("utf-8")
+    ).hexdigest()
+    cached_location = cache.get(cache_key)
+    if cached_location is not None:
+        return cached_location
 
     api_key = getattr(settings, "GEOAPIFY_API_KEY", None)
 
@@ -62,8 +72,10 @@ def geocode_address(address: str) -> dict:
             "The address lookup did not return valid coordinates."
         )
 
-    return {
+    location = {
         "latitude": float(result["lat"]),
         "longitude": float(result["lon"]),
         "formatted_address": result.get("formatted", address),
     }
+    cache.set(cache_key, location, timeout=60 * 60 * 24)
+    return location

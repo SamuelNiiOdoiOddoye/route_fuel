@@ -247,13 +247,7 @@ class RoutePlannerTests(SimpleTestCase):
                 "fuel_optimizer.services.route_planner.project_stations_to_route",
                 return_value=[self.positioned_station],
             ),
-            patch(
-                "fuel_optimizer.services.route_planner.find_fuel_stations_along_route",
-                return_value=[
-                    {"properties": {"name": "Live Candidate"}}
-                ],
-            ),
-        ]
+         ]
 
     def test_generates_route_and_fuel_estimates(self):
         """The planner should return route and MPG estimates."""
@@ -265,7 +259,6 @@ class RoutePlannerTests(SimpleTestCase):
             patches[1],
             patches[2],
             patches[3],
-            patches[4],
         ):
             result = plan_route(**ROUTE_INPUTS)
 
@@ -296,6 +289,29 @@ class RoutePlannerTests(SimpleTestCase):
         )
 
         self.assertEqual(geocode.call_count, 2)
+        self.assertEqual(
+            result["fuel_cost_estimates"]["estimated_cost_of_fuel_consumed"],
+            39.0,
+        )
+        self.assertEqual(
+            result["fuel_cost_estimates"]["estimated_starting_fuel_consumed_gallons"],
+            6.0,
+        )
+        self.assertEqual(
+            result["fuel_cost_estimates"]["estimated_cost_of_starting_fuel_consumed"],
+            19.5,
+        )
+        self.assertEqual(result["map_data"]["type"], "FeatureCollection")
+        self.assertEqual(
+            result["map_data"]["features"][0]["properties"]["feature_type"],
+            "route",
+        )
+        self.assertTrue(
+            any(
+                feature["properties"]["feature_type"] == "planned_stop"
+                for feature in result["map_data"]["features"]
+            )
+        )
 
     def test_includes_vehicle_and_fuel_stop_plan_inputs(self):
         """The planner should use the driver's planning inputs."""
@@ -307,7 +323,6 @@ class RoutePlannerTests(SimpleTestCase):
             patches[1],
             patches[2],
             patches[3],
-            patches[4],
         ):
             result = plan_route(**ROUTE_INPUTS)
 
@@ -335,13 +350,12 @@ class RoutePlannerTests(SimpleTestCase):
         self.assertEqual(station_data["positioned_verified_count"], 0)
         self.assertEqual(station_data["positioned_unverified_count"], 1)
 
-        self.assertEqual(station_data["live_candidate_count"], 1)
-
+ 
     def test_uses_assessment_prices_and_discloses_unverified_locations(self):
         """
         Assessment prices and OSM candidate locations reach the optimizer.
 
-        Live Geoapify candidates remain separate from the optimizer.
+        No additional live station search is made; only priced dataset stations are used.
         """
 
         patches = self._mock_route_services()
@@ -357,8 +371,7 @@ class RoutePlannerTests(SimpleTestCase):
                 "fuel_optimizer.services.route_planner.project_stations_to_route",
                 return_value=[self.positioned_station],
             ) as project,
-            patches[4],
-        ):
+         ):
             result = plan_route(**ROUTE_INPUTS)
 
         get_usable.assert_called_once()

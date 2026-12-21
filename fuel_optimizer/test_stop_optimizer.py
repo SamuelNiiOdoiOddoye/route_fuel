@@ -100,6 +100,20 @@ class StopOptimizerTests(SimpleTestCase):
         self.assertEqual(result["recommended_stop_count"], 2)
         self.assertEqual(len(result["planned_stops"]), 2)
 
+    def test_automatically_compares_feasible_stop_counts(self):
+        """Omitting the target should choose the cheapest feasible plan."""
+
+        result = self.optimize(
+            target_stop_count=None,
+            station_price_preference="cheapest",
+        )
+
+        self.assertTrue(result["feasible"])
+        self.assertIsNone(result["target_stop_count"])
+        self.assertTrue(result["target_was_met"])
+        self.assertGreaterEqual(result["recommended_stop_count"], 1)
+        self.assertIn("lowest-cost", result["message"])
+
     def test_cheapest_preference_selects_cheaper_stations(self):
         """Cheapest preference should minimize estimated purchase cost."""
 

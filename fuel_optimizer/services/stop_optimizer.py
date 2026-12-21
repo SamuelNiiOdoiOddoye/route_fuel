@@ -281,6 +281,8 @@ def _evaluate_plan(
                 "station_id": station.get("station_id"),
                 "name": station.get("name"),
                 "address": station.get("address"),
+                "latitude": station.get("latitude"),
+                "longitude": station.get("longitude"),
                 "city": station.get("city"),
                 "state": station.get("state"),
                 "retail_price": round(station_price, 4),
@@ -565,6 +567,8 @@ def _build_alternatives(
                     "station_id": station.get("station_id"),
                     "name": station.get("name"),
                     "address": station.get("address"),
+                    "latitude": station.get("latitude"),
+                    "longitude": station.get("longitude"),
                     "city": station.get("city"),
                     "state": station.get("state"),
                     "retail_price": round(station["_price"], 4),
@@ -607,7 +611,7 @@ def optimize_fuel_stops(
     tank_capacity_gallons: float,
     current_fuel_gallons: float,
     desired_remaining_fuel_gallons: float,
-    target_stop_count: int,
+    target_stop_count: int | None,
     station_price_preference: str = "no_preference",
     variation_percent: float = 5.0,
 ) -> dict[str, Any]:
@@ -669,13 +673,13 @@ def optimize_fuel_stops(
             "Desired remaining fuel must be between zero and tank capacity."
         )
 
-    if (
+    if target_stop_count is not None and (
         isinstance(target_stop_count, bool)
         or not isinstance(target_stop_count, int)
         or target_stop_count < 0
     ):
         raise StopOptimizationError(
-            "Target stop count must be a non-negative integer."
+            "Target stop count must be a non-negative integer or null."
         )
 
     if station_price_preference not in VALID_PRICE_PREFERENCES:
@@ -719,16 +723,21 @@ def optimize_fuel_stops(
         8,
     )
 
-    counts_to_check = sorted(
-        range(maximum_count + 1),
-        key=lambda count: (
-            abs(count - target_stop_count),
-            count,
-        ),
+    counts_to_check = (
+        list(range(maximum_count + 1))
+        if target_stop_count is None
+        else sorted(
+            range(maximum_count + 1),
+            key=lambda count: (
+                abs(count - target_stop_count),
+                count,
+            ),
+        )
     )
 
     selected_plan = None
     selected_count = None
+    automatic_candidates = []
 
     for count in counts_to_check:
         plans = _find_plans(
@@ -745,9 +754,19 @@ def optimize_fuel_stops(
         )
 
         if plans:
-            selected_plan = plans[0]
-            selected_count = count
-            break
+            if target_stop_count is None:
+                automatic_candidates.append(plans[0])
+            else:
+                selected_plan = plans[0]
+                selected_count = count
+                break
+
+    if target_stop_count is None and automatic_candidates:
+        automatic_candidates.sort(
+            key=lambda plan: plan["preference_score"]
+        )
+        selected_plan = automatic_candidates[0]
+        selected_count = selected_plan["stop_count"]
 
     if selected_plan is None:
         return {
@@ -796,14 +815,23 @@ def optimize_fuel_stops(
         destination_reserve_gallons=effective_destination_reserve,
     )
 
-    target_was_met = selected_count == target_stop_count
+    target_was_met = (
+        True
+        if target_stop_count is None
+        else selected_count == target_stop_count
+    )
 
     message = (
-        "The requested number of fuel stops is feasible."
-        if target_was_met
+        f"Automatically selected the lowest-cost feasible plan found by the bounded search "
+        f"with {selected_count} fuel stops."
+        if target_stop_count is None
         else (
-            f"The requested {target_stop_count} fuel stops were not "
-            f"feasible. A plan with {selected_count} stops was found."
+            "The requested number of fuel stops is feasible."
+            if target_was_met
+            else (
+                f"The requested {target_stop_count} fuel stops were not "
+                f"feasible. A plan with {selected_count} stops was found."
+            )
         )
     )
 
@@ -823,6 +851,13 @@ def optimize_fuel_stops(
         ),
         "planned_stops": selected_plan["stops"],
         "alternatives": alternatives,
+        "alternative_station_note": (
+            "Alternatives are checked as replacements for the corresponding "
+            "planned stop and for reachability to the next planned stop. "
+            "If an alternative is used, recalculate the remaining journey "
+            "from the vehicle's actual location and fuel level before "
+            "continuing, because downstream purchase quantities may change."
+        ),
         "summary": {
             "stop_count": selected_plan["stop_count"],
             "total_purchase_gallons": selected_plan[
