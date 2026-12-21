@@ -62,12 +62,13 @@ def _build_plan_message(
     target_stop_count: int | None,
     selected_count: int,
     target_was_met: bool,
+    price_preference: str,
 ) -> str:
     """Explain whether the stop count was automatic, met, or adjusted."""
     if target_stop_count is None:
         return (
             "Automatically selected the optimal feasible plan under the "
-            f"{selected_count}-stop preference objective."
+            f"{price_preference} preference with {selected_count} fuel stops."
         )
     if target_was_met:
         return "The requested number of fuel stops is feasible."
@@ -118,6 +119,7 @@ def build_feasible_plan_response(
             target_stop_count,
             selected_count,
             target_was_met,
+            price_preference,
         ),
         "station_count_available": station_count,
         "station_price_preference": price_preference,
