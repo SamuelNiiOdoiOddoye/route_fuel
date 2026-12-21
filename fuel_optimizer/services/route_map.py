@@ -1,5 +1,6 @@
 """GeoJSON serialization for route and fuel-station map layers."""
 
+import math
 from typing import Any
 
 
@@ -18,6 +19,18 @@ def _point_feature(
     latitude = station.get("latitude")
     longitude = station.get("longitude")
     if latitude is None or longitude is None:
+        return None
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if (
+        not math.isfinite(latitude)
+        or not math.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
         return None
 
     properties = {
