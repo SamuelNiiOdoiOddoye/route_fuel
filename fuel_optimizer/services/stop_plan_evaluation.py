@@ -11,6 +11,7 @@ from fuel_optimizer.services.stop_optimizer_utils import (
     FUEL_COMPARISON_TOLERANCE,
     StopOptimizationError,
     finite_number as _number,
+    normal_intermediate_arrival_fuel,
     round_purchase_up,
 )
 
@@ -112,6 +113,7 @@ def _evaluate_plan(
     minimum one-gallon reserve.
     """
 
+    starting_fuel_gallons = current_fuel_gallons
     current_fuel = current_fuel_gallons
     previous_route_distance = 0.0
     planned_stops = []
@@ -133,7 +135,17 @@ def _evaluate_plan(
         conservative_consumption = leg_distance / lower_mpg
         expected_consumption = leg_distance / average_mpg
 
-        arrival_fuel = current_fuel - conservative_consumption
+        if index == 0:
+            arrival_fuel = current_fuel - conservative_consumption
+        else:
+            # Cent-rounded refuelling makes this remainder independent of
+            # the earlier station choices. Keep evaluation and search on
+            # the same deterministic fuel state.
+            arrival_fuel = normal_intermediate_arrival_fuel(
+                station_route_distance,
+                starting_fuel_gallons,
+                lower_mpg,
+            )
 
         if (
             arrival_fuel + FUEL_COMPARISON_TOLERANCE
