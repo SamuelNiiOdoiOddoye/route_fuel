@@ -159,11 +159,6 @@ def _station_score(
     )
 
 
-def _station_id_key(station: dict[str, Any]) -> str:
-    """Return a stable representation for deterministic tie-breaking."""
-    return str(station.get("station_id"))
-
-
 def _initial_labels(
     *,
     stations: list[dict[str, Any]],
