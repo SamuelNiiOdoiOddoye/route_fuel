@@ -1,13 +1,99 @@
 """Search and rank feasible fuel-stop combinations."""
 
 from itertools import combinations
+from math import comb
 from statistics import median
-from typing import Any
+from typing import Any, Iterator
 
 from fuel_optimizer.services.stop_optimizer_utils import (
     MAX_PLAN_COMBINATIONS,
 )
 from fuel_optimizer.services.stop_plan_evaluation import _evaluate_plan
+
+
+def _unrank_combination_indices(
+    item_count: int,
+    selection_count: int,
+    rank: int,
+) -> tuple[int, ...]:
+    """Return one lexicographically ranked combination efficiently."""
+    indices = []
+    next_index = 0
+
+    for position in range(selection_count):
+        remaining = selection_count - position - 1
+        last_candidate = item_count - remaining - 1
+        combinations_from_start = comb(
+            item_count - next_index,
+            remaining + 1,
+        )
+
+        # Binary-search the candidate whose lexicographic block contains rank.
+        low = next_index
+        high = last_candidate
+        while low < high:
+            middle = (low + high) // 2
+            combinations_through_middle = (
+                combinations_from_start
+                - comb(item_count - middle - 1, remaining + 1)
+            )
+            if rank < combinations_through_middle:
+                high = middle
+            else:
+                low = middle + 1
+
+        candidate = low
+        combinations_before_candidate = (
+            combinations_from_start
+            - comb(item_count - candidate, remaining + 1)
+        )
+        rank -= combinations_before_candidate
+        indices.append(candidate)
+        next_index = candidate + 1
+
+    return tuple(indices)
+
+def _iter_bounded_combinations(
+    stations: list[dict[str, Any]],
+    stop_count: int,
+    limit: int = MAX_PLAN_COMBINATIONS,
+) -> Iterator[tuple[dict[str, Any], ...]]:
+    """
+    Iterate every combination when affordable, otherwise sample across the
+    complete lexicographic combination space.
+
+    Sampling evenly across combination ranks avoids the old prefix bias,
+    where a hard limit examined only combinations containing early-route
+    stations. Results remain bounded by the supplied limit.
+    """
+    if limit <= 0:
+        return
+
+    if stop_count == 0:
+        yield ()
+        return
+
+    total_combinations = comb(len(stations), stop_count)
+    if total_combinations <= limit:
+        yield from combinations(stations, stop_count)
+        return
+
+    sample_count = max(1, limit)
+    if sample_count == 1:
+        ranks = [total_combinations // 2]
+    else:
+        ranks = [
+            sample_index * (total_combinations - 1) // (sample_count - 1)
+            for sample_index in range(sample_count)
+        ]
+
+    for rank in ranks:
+        indices = _unrank_combination_indices(
+            len(stations),
+            stop_count,
+            rank,
+        )
+        yield tuple(stations[index] for index in indices)
 
 
 def _preference_score(
@@ -44,23 +130,17 @@ def _find_plans(
     preference: str,
     median_price: float,
 ) -> list[dict[str, Any]]:
-    """Find feasible combinations of exactly the requested stop count."""
+    """Find the preferred feasible plan for the requested stop count."""
 
-    if stop_count == 0:
-        combinations_to_check = [()]
-    elif stop_count > len(stations):
+    if stop_count > len(stations):
         return []
-    else:
-        combinations_to_check = combinations(stations, stop_count)
 
     best_plan = None
 
-    for combination_index, selected_stations in enumerate(
-        combinations_to_check
+    for selected_stations in _iter_bounded_combinations(
+        stations,
+        stop_count,
     ):
-        if combination_index >= MAX_PLAN_COMBINATIONS:
-            break
-
         plan = _evaluate_plan(
             selected_stations=selected_stations,
             route_distance_miles=route_distance_miles,
@@ -80,9 +160,7 @@ def _find_plans(
             median_price,
         )
 
-        # Keep only the current winner. Retaining and sorting tens of
-        # thousands of complete response dictionaries wastes memory and
-        # adds work without changing the selected plan.
+        # Retain only the current winner to keep memory use predictable.
         if (
             best_plan is None
             or plan["preference_score"] < best_plan["preference_score"]
@@ -90,9 +168,6 @@ def _find_plans(
             best_plan = plan
 
     return [best_plan] if best_plan is not None else []
-
-
-
 
 
 def find_best_plan(
