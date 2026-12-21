@@ -152,7 +152,8 @@ A successful response includes:
 - Route information and route geometry.
 - map_data, a GeoJSON FeatureCollection containing the route, planned stops, and available alternatives with coordinates.
 - Expected and conservative fuel consumption.
-- fuel_cost_estimates.estimated_cost_of_fuel_consumed, an estimate of the value of all fuel consumed, including fuel already in the starting tank.
+- fuel_cost_estimates.estimated_cost_of_fuel_consumed, an estimate of the value of all fuel consumed.
+- fuel_cost_estimates.estimated_cost_of_starting_fuel_consumed, an estimate of the value of fuel consumed from the starting tank before the first planned stop (or over the full journey when no stop is needed).
 - fuel_stop_plan.summary.estimated_fuel_cost, the estimated additional spend at planned refuelling stops.
 - Planned stations and safe alternative stations.
 - Vehicle, planning preference, and station provenance information.
