@@ -1,4 +1,3 @@
-
 """
 Provides geographic calculations for positioning fuel stations along a route.
 
@@ -17,6 +16,11 @@ EARTH_RADIUS_MILES = 3958.7613
 
 # Only consider stations within this distance of the driving route.
 DEFAULT_ROUTE_CORRIDOR_MILES = 2.0
+
+# A small geographic grid keeps route-edge lookups local. The grid is only
+# a conservative candidate filter; exact segment projection and haversine
+# distance checks still decide whether a station is inside the corridor.
+ROUTE_INDEX_CELL_SIZE_DEGREES = 0.05
 
 
 class RouteGeometryError(ValueError):
@@ -226,6 +230,68 @@ def _project_point_onto_segment(
     )
 
 
+def _grid_cell(longitude: float, latitude: float) -> tuple[int, int]:
+    """Return the geographic grid cell containing a coordinate."""
+
+    return (
+        math.floor(longitude / ROUTE_INDEX_CELL_SIZE_DEGREES),
+        math.floor(latitude / ROUTE_INDEX_CELL_SIZE_DEGREES),
+    )
+
+
+def _build_route_edge_index(
+    route_edges: list[dict[str, Any]],
+    latitude_margin: float,
+    longitude_margin: float,
+) -> dict[tuple[int, int], list[dict[str, Any]]]:
+    """
+    Index route edges by every grid cell their expanded bounding box touches.
+
+    The expansion is deliberately conservative. Every point within the
+    configured route corridor must be in an indexed cell for its segment.
+    """
+
+    edge_index: dict[
+        tuple[int, int],
+        list[dict[str, Any]],
+    ] = {}
+
+    for edge in route_edges:
+        start_longitude, start_latitude = edge["start"]
+        end_longitude, end_latitude = edge["end"]
+
+        minimum_longitude = (
+            min(start_longitude, end_longitude) - longitude_margin
+        )
+        maximum_longitude = (
+            max(start_longitude, end_longitude) + longitude_margin
+        )
+        minimum_latitude = (
+            min(start_latitude, end_latitude) - latitude_margin
+        )
+        maximum_latitude = (
+            max(start_latitude, end_latitude) + latitude_margin
+        )
+
+        minimum_x, minimum_y = _grid_cell(
+            minimum_longitude,
+            minimum_latitude,
+        )
+        maximum_x, maximum_y = _grid_cell(
+            maximum_longitude,
+            maximum_latitude,
+        )
+
+        for grid_x in range(minimum_x, maximum_x + 1):
+            for grid_y in range(minimum_y, maximum_y + 1):
+                edge_index.setdefault(
+                    (grid_x, grid_y),
+                    [],
+                ).append(edge)
+
+    return edge_index
+
+
 def project_stations_to_route(
     stations: list[dict[str, Any]],
     route_geometry: dict[str, Any],
@@ -297,9 +363,8 @@ def project_stations_to_route(
             "Route geometry does not contain usable edges."
         )
 
-    # Cheaply discard stations outside the route's expanded bounding box.
-    # Any point within the configured corridor must fall inside this box;
-    # the exact segment projection below remains the final distance check.
+    # Calculate conservative route bounds. The longitude margin uses the
+    # highest absolute route latitude plus the corridor latitude margin.
     route_coordinates = [
         coordinate
         for sequence in route_segments
@@ -321,6 +386,14 @@ def project_stations_to_route(
     )
     longitude_margin = (
         max_distance_miles / (69.172 * longitude_scale)
+    )
+
+    # Build the spatial index once per route instead of testing every
+    # station against every route edge (O(stations * route vertices)).
+    edge_index = _build_route_edge_index(
+        route_edges,
+        latitude_margin,
+        longitude_margin,
     )
 
     positioned_stations: list[dict[str, Any]] = []
@@ -355,8 +428,7 @@ def project_stations_to_route(
         longitude = float(longitude)
         latitude = float(latitude)
 
-        # This filter is deliberately conservative. It cannot remove a
-        # station that is within max_distance_miles of any route segment.
+        # Keep the original conservative route-wide bounding-box filter.
         if (
             longitude < minimum_longitude - longitude_margin
             or longitude > maximum_longitude + longitude_margin
@@ -365,10 +437,21 @@ def project_stations_to_route(
         ):
             continue
 
+        # Every segment capable of being within the route corridor has
+        # inserted this station's cell into the index. Segments outside
+        # the corridor cannot affect the final inclusion decision.
+        candidate_edges = edge_index.get(
+            _grid_cell(longitude, latitude),
+            [],
+        )
+        if not candidate_edges:
+            continue
+
         best_match: dict[str, float] | None = None
 
-        # Find the nearest point on any route edge.
-        for edge in route_edges:
+        # Exact projection and distance checks are retained for every
+        # spatially relevant edge, preserving the previous calculation.
+        for edge in candidate_edges:
             start_longitude, start_latitude = edge["start"]
             end_longitude, end_latitude = edge["end"]
 

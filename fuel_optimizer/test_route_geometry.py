@@ -255,3 +255,100 @@ class ProjectStationsToRouteTests(SimpleTestCase):
                 self.route_geometry,
                 max_distance_miles=-1,
             )
+
+
+class RouteSpatialIndexPerformanceTests(SimpleTestCase):
+    """Regression tests for the route-edge spatial index."""
+
+    def test_long_route_checks_only_local_route_edges(self):
+        """A station lookup should not scan every edge on a long route."""
+        from unittest.mock import patch
+
+        from fuel_optimizer.services import route_geometry
+
+        coordinates = [
+            [index / 1000, 0.0]
+            for index in range(1001)
+        ]
+        route_geometry_data = {
+            "type": "LineString",
+            "coordinates": coordinates,
+        }
+        stations = [
+            {
+                "station_id": 99,
+                "longitude": 0.5,
+                "latitude": 0.005,
+            }
+        ]
+
+        original_projection = route_geometry._project_point_onto_segment
+        with patch(
+            "fuel_optimizer.services.route_geometry._project_point_onto_segment",
+            wraps=original_projection,
+        ) as projection:
+            result = route_geometry.project_stations_to_route(
+                stations,
+                route_geometry_data,
+            )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["station_id"], 99)
+        self.assertLess(
+            projection.call_count,
+            150,
+            "The spatial index should avoid scanning all 1,000 route edges.",
+        )
+
+    def test_spatial_index_preserves_nearest_projection_on_multiline_route(self):
+        """Nearby candidates on separate route segments retain exact ordering."""
+        from fuel_optimizer.services.route_geometry import (
+            project_stations_to_route,
+        )
+
+        route_geometry_data = {
+            "type": "MultiLineString",
+            "coordinates": [
+                [
+                    [-97.0, 30.0],
+                    [-96.9, 30.0],
+                    [-96.8, 30.0],
+                ],
+                [
+                    [-96.8, 30.0],
+                    [-96.7, 30.0],
+                    [-96.6, 30.0],
+                ],
+            ],
+        }
+        stations = [
+            {
+                "station_id": 1,
+                "longitude": -96.95,
+                "latitude": 30.005,
+            },
+            {
+                "station_id": 2,
+                "longitude": -96.65,
+                "latitude": 30.005,
+            },
+        ]
+
+        result = project_stations_to_route(
+            stations,
+            route_geometry_data,
+        )
+
+        self.assertEqual(
+            [station["station_id"] for station in result],
+            [1, 2],
+        )
+        self.assertAlmostEqual(
+            result[0]["distance_from_route_miles"],
+            result[1]["distance_from_route_miles"],
+            places=2,
+        )
+        self.assertLess(
+            result[0]["route_distance_miles"],
+            result[1]["route_distance_miles"],
+        )
