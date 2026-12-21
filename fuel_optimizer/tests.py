@@ -247,13 +247,7 @@ class RoutePlannerTests(SimpleTestCase):
                 "fuel_optimizer.services.route_planner.project_stations_to_route",
                 return_value=[self.positioned_station],
             ),
-            patch(
-                "fuel_optimizer.services.route_planner.find_fuel_stations_along_route",
-                return_value=[
-                    {"properties": {"name": "Live Candidate"}}
-                ],
-            ),
-        ]
+         ]
 
     def test_generates_route_and_fuel_estimates(self):
         """The planner should return route and MPG estimates."""
@@ -265,7 +259,6 @@ class RoutePlannerTests(SimpleTestCase):
             patches[1],
             patches[2],
             patches[3],
-            patches[4],
         ):
             result = plan_route(**ROUTE_INPUTS)
 
@@ -307,7 +300,6 @@ class RoutePlannerTests(SimpleTestCase):
             patches[1],
             patches[2],
             patches[3],
-            patches[4],
         ):
             result = plan_route(**ROUTE_INPUTS)
 
@@ -335,13 +327,12 @@ class RoutePlannerTests(SimpleTestCase):
         self.assertEqual(station_data["positioned_verified_count"], 0)
         self.assertEqual(station_data["positioned_unverified_count"], 1)
 
-        self.assertEqual(station_data["live_candidate_count"], 1)
-
+ 
     def test_uses_assessment_prices_and_discloses_unverified_locations(self):
         """
         Assessment prices and OSM candidate locations reach the optimizer.
 
-        Live Geoapify candidates remain separate from the optimizer.
+        No additional live station search is made; only priced dataset stations are used.
         """
 
         patches = self._mock_route_services()
@@ -357,8 +348,7 @@ class RoutePlannerTests(SimpleTestCase):
                 "fuel_optimizer.services.route_planner.project_stations_to_route",
                 return_value=[self.positioned_station],
             ) as project,
-            patches[4],
-        ):
+         ):
             result = plan_route(**ROUTE_INPUTS)
 
         get_usable.assert_called_once()
