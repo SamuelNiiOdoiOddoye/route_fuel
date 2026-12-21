@@ -3,7 +3,8 @@
 from django.test import SimpleTestCase
 
 from fuel_optimizer.services.route_costs import estimate_fuel_costs
-from fuel_optimizer.services.route_map import build_route_map\nfrom fuel_optimizer.services.route_response import build_station_data_summary
+from fuel_optimizer.services.route_map import build_route_map
+from fuel_optimizer.services.route_response import build_station_data_summary
 
 
 class RouteCostEstimateTests(SimpleTestCase):
