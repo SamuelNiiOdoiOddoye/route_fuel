@@ -1,7 +1,11 @@
 
+import hashlib
+import json
+
 import requests
 
 from django.conf import settings
+from django.core.cache import cache
 
 
 # These are the official Geoapify API endpoints used by the application.
@@ -41,7 +45,23 @@ def get_driving_route(
     end_latitude,
     end_longitude,
 ):
-    """Calculate a driving route between two coordinates."""
+    """Calculate a driving route between two coordinates.
+
+    Successful routes are cached for six hours to avoid repeat API calls.
+    """
+
+    cache_payload = {
+        "start": [round(start_latitude, 5), round(start_longitude, 5)],
+        "end": [round(end_latitude, 5), round(end_longitude, 5)],
+        "mode": "drive",
+    }
+    cache_digest = hashlib.sha256(
+        json.dumps(cache_payload, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    cache_key = f"route_fuel:route:{cache_digest}"
+    cached_route = cache.get(cache_key)
+    if cached_route is not None:
+        return cached_route
 
     # Geoapify expects each waypoint in latitude,longitude order.
     # The pipe character separates the starting point from the destination.
@@ -112,12 +132,14 @@ def get_driving_route(
         )
 
     # Return only the information needed by the rest of the application.
-    return {
+    route_result = {
         "geometry": geometry,
         "distance_meters": properties.get("distance"),
         "time_seconds": properties.get("time"),
         "polyline6": properties.get("polyline6"),
     }
+    cache.set(cache_key, route_result, timeout=60 * 60 * 6)
+    return route_result
 
 
 # This function searches for fuel stations within a specified distance
