@@ -80,7 +80,17 @@ def _find_plans(
             median_price,
         )
 
-        # Keep only the current winner. Retaining and sorting tens of\n        # thousands of complete response dictionaries wastes memory and\n        # adds work without changing the selected plan.\n        if (\n            best_plan is None\n            or plan["preference_score"] < best_plan["preference_score"]\n        ):\n            best_plan = plan\n\n    return [best_plan] if best_plan is not None else []\n
+        # Keep only the current winner. Retaining and sorting tens of
+        # thousands of complete response dictionaries wastes memory and
+        # adds work without changing the selected plan.
+        if (
+            best_plan is None
+            or plan["preference_score"] < best_plan["preference_score"]
+        ):
+            best_plan = plan
+
+    return [best_plan] if best_plan is not None else []
+
 
 
 
