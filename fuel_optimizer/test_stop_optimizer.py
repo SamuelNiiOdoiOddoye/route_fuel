@@ -17,10 +17,8 @@ The tests cover:
 
 from django.test import SimpleTestCase
 
-from fuel_optimizer.services.stop_optimizer import (
-    optimize_fuel_stops,
-    StopOptimizationError,
-)
+from fuel_optimizer.services.stop_optimizer import optimize_fuel_stops
+from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
 
 
 class StopOptimizerTests(SimpleTestCase):
