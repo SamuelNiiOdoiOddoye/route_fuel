@@ -2,11 +2,11 @@
 
 from django.test import SimpleTestCase
 
-from fuel_optimizer.services.stop_optimizer import (
+from fuel_optimizer.services.stop_plan_evaluation import (
     _evaluate_plan,
-    _find_plans,
     _prepare_stations,
 )
+from fuel_optimizer.services.stop_plan_search import _find_plans
 
 
 class FuelStopPrecisionRegressionTests(SimpleTestCase):
