@@ -132,7 +132,7 @@ def _station_score(
     price = float(station["_price"])
     purchase_cost = purchase_quantity * price
     detour = float(station["distance_from_route_miles"])
-    price_deviation = abs(price - median_price)
+    price_deviation = abs(round(price, 4) - median_price)
 
     if preference == "cheapest":
         contributions = (purchase_cost, detour, price_deviation)
