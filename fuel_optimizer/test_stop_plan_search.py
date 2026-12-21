@@ -5,12 +5,12 @@ from statistics import median
 
 from django.test import SimpleTestCase
 
-from fuel_optimizer.services.stop_optimizer_utils import round_purchase_up
-from fuel_optimizer.services.stop_plan_evaluation import _evaluate_plan
-from fuel_optimizer.services.stop_plan_search import (
-    _normal_arrival_fuel,
-    find_best_plan,
+from fuel_optimizer.services.stop_optimizer_utils import (
+    normal_intermediate_arrival_fuel,
+    round_purchase_up,
 )
+from fuel_optimizer.services.stop_plan_evaluation import _evaluate_plan
+from fuel_optimizer.services.stop_plan_search import find_best_plan
 
 
 class ExactStopPlanSearchTests(SimpleTestCase):
@@ -257,7 +257,7 @@ class ExactStopPlanSearchTests(SimpleTestCase):
             if previous_distance == route_distances[0]:
                 arrival_fuel = first_arrival
             else:
-                arrival_fuel = _normal_arrival_fuel(
+                arrival_fuel = normal_intermediate_arrival_fuel(
                     previous_distance,
                     current_fuel,
                     lower_mpg,
