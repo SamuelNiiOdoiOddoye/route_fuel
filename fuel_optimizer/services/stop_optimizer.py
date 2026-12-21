@@ -5,21 +5,20 @@ Selects fuel stops along a driving route.
 Responsibilities:
 1. Find fuel-safe combinations of the requested number of stops.
 2. Use conservative MPG for fuel safety calculations.
-3. Use average MPG for expected consumption estimates.
+3. Use average MPG for expected fuel consumption estimates.
 4. Respect tank capacity and the minimum fuel reserve.
 5. Apply the driver's station-price preference only to feasible plans.
 6. Return alternative stations for each planned stop.
-7. Return a consistent response structure for successful and
-   unsuccessful optimization attempts.
+7. Round fuel purchases up to avoid falling below the required reserve.
 
 Fuel prices must come from the original assessment dataset.
-Station coordinates must already have been accepted and positioned.
+Station coordinates are supplied by the station-data service.
 
 This module does not retrieve routes, stations, or fuel prices.
 """
 
 import math
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from itertools import combinations
 from statistics import median
 from typing import Any
@@ -42,6 +41,12 @@ MAX_PLAN_COMBINATIONS = 50000
 
 # Maximum number of alternative stations returned for each planned stop.
 MAX_ALTERNATIVES_PER_STOP = 5
+
+# Small tolerance for floating-point fuel comparisons.
+FUEL_COMPARISON_TOLERANCE = 1e-9
+
+# Fuel purchases are reported to two decimal places.
+PURCHASE_PRECISION = Decimal("0.01")
 
 
 class StopOptimizationError(ValueError):
@@ -89,6 +94,25 @@ def _station_price(station: dict[str, Any]) -> float:
     return price
 
 
+def _round_purchase_up(quantity: float) -> float:
+    """
+    Round a fuel purchase up to the next 0.01 gallon.
+
+    Rounding down could leave the vehicle marginally below its
+    required arrival reserve.
+    """
+
+    if quantity <= 0:
+        return 0.0
+
+    rounded_quantity = Decimal(str(quantity)).quantize(
+        PURCHASE_PRECISION,
+        rounding=ROUND_CEILING,
+    )
+
+    return float(rounded_quantity)
+
+
 def _prepare_stations(
     stations: list[dict[str, Any]],
     route_distance_miles: float,
@@ -112,14 +136,12 @@ def _prepare_stations(
             "Station route distance",
         )
 
-        # A station must lie between the route origin and destination.
         if not 0 <= route_distance <= route_distance_miles:
             continue
 
         price = _station_price(station)
         station_id = station.get("station_id")
 
-        # Avoid using the same original price record more than once.
         if station_id in seen_station_ids:
             continue
 
@@ -161,10 +183,12 @@ def _evaluate_plan(
 
     Fuel safety uses lower MPG.
 
-    At each intermediate stop, the vehicle must retain at least
-    the minimum one-gallon reserve.
+    Intermediate stops must be reached with at least the
+    minimum one-gallon reserve.
 
-    At the destination, the driver's requested reserve applies.
+    The destination must be reached with the driver's
+    requested reserve, subject to the application's
+    minimum one-gallon reserve.
     """
 
     current_fuel = current_fuel_gallons
@@ -190,9 +214,10 @@ def _evaluate_plan(
 
         arrival_fuel = current_fuel - conservative_consumption
 
-        # Every intermediate stop must be reached with at least
-        # the minimum reserve remaining in the tank.
-        if arrival_fuel < MINIMUM_FUEL_RESERVE_GALLONS:
+        if (
+            arrival_fuel + FUEL_COMPARISON_TOLERANCE
+            < MINIMUM_FUEL_RESERVE_GALLONS
+        ):
             return None
 
         next_route_distance = (
@@ -208,9 +233,6 @@ def _evaluate_plan(
         if next_leg_distance <= 0:
             return None
 
-        # The final stop must provide enough fuel to reach the
-        # destination with the driver's requested reserve.
-        # Intermediate stops use the minimum one-gallon reserve.
         required_arrival_reserve = (
             destination_reserve_gallons
             if index == len(selected_stations) - 1
@@ -223,21 +245,31 @@ def _evaluate_plan(
             next_leg_consumption + required_arrival_reserve
         )
 
-        if required_departure_fuel > tank_capacity_gallons:
+        if (
+            required_departure_fuel
+            > tank_capacity_gallons + FUEL_COMPARISON_TOLERANCE
+        ):
             return None
 
-        purchase_quantity = max(
+        raw_purchase_quantity = max(
             0.0,
             required_departure_fuel - arrival_fuel,
         )
 
-        available_tank_space = tank_capacity_gallons - arrival_fuel
-
-        if purchase_quantity > available_tank_space + 0.000001:
+        if raw_purchase_quantity <= FUEL_COMPARISON_TOLERANCE:
             return None
 
-        # A stop that requires no fuel purchase is unnecessary.
-        if purchase_quantity <= 0.000001:
+        # Always round the purchase upward, never downward.
+        purchase_quantity = _round_purchase_up(
+            raw_purchase_quantity
+        )
+
+        available_tank_space = tank_capacity_gallons - arrival_fuel
+
+        if (
+            purchase_quantity
+            > available_tank_space + FUEL_COMPARISON_TOLERANCE
+        ):
             return None
 
         departure_fuel = arrival_fuel + purchase_quantity
@@ -268,10 +300,7 @@ def _evaluate_plan(
                     arrival_fuel,
                     2,
                 ),
-                "recommended_purchase_gallons": round(
-                    purchase_quantity,
-                    2,
-                ),
+                "recommended_purchase_gallons": purchase_quantity,
                 "estimated_purchase_cost": round(
                     purchase_cost,
                     2,
@@ -291,8 +320,6 @@ def _evaluate_plan(
         current_fuel = departure_fuel
         previous_route_distance = station_route_distance
 
-    # Check the final leg to the destination.
-    # This also handles an empty stop list (a direct journey).
     final_leg_distance = (
         route_distance_miles - previous_route_distance
     )
@@ -309,7 +336,10 @@ def _evaluate_plan(
         current_fuel - final_conservative_consumption
     )
 
-    if final_arrival_fuel < destination_reserve_gallons:
+    if (
+        final_arrival_fuel + FUEL_COMPARISON_TOLERANCE
+        < destination_reserve_gallons
+    ):
         return None
 
     total_expected_consumption += final_expected_consumption
@@ -361,8 +391,6 @@ def _preference_score(
             for stop in plan["stops"]
         )
 
-    # With no price preference, minimize the distance stations
-    # are located away from the driving route.
     return plan["total_detour_miles"]
 
 
@@ -392,7 +420,6 @@ def _find_plans(
     for combination_index, selected_stations in enumerate(
         combinations_to_check
     ):
-        # Bound the search to avoid excessive processing on large datasets.
         if combination_index >= MAX_PLAN_COMBINATIONS:
             break
 
@@ -433,16 +460,7 @@ def _build_alternatives(
     lower_mpg: float,
     destination_reserve_gallons: float,
 ) -> list[dict[str, Any]]:
-    """
-    Find alternative stations for each planned stop.
-
-    An alternative must be reachable from the preceding planned
-    departure point and must leave enough range to reach the
-    next planned stop or destination after refuelling.
-
-    Alternatives are suggestions, not replacements automatically
-    inserted into the selected plan.
-    """
+    """Find safe alternative stations for each planned stop."""
 
     results = []
 
@@ -475,8 +493,6 @@ def _build_alternatives(
 
             station_distance = station["route_distance_miles"]
 
-            # The alternative must occur after the previous stop
-            # and before the next planned stop.
             if not (
                 previous_route_distance
                 < station_distance
@@ -497,7 +513,10 @@ def _build_alternatives(
                 - fuel_needed_to_alternative
             )
 
-            if arrival_fuel < MINIMUM_FUEL_RESERVE_GALLONS:
+            if (
+                arrival_fuel + FUEL_COMPARISON_TOLERANCE
+                < MINIMUM_FUEL_RESERVE_GALLONS
+            ):
                 continue
 
             next_leg_distance = (
@@ -515,20 +534,30 @@ def _build_alternatives(
                 + required_arrival_reserve
             )
 
-            if required_departure_fuel > tank_capacity_gallons:
+            if (
+                required_departure_fuel
+                > tank_capacity_gallons + FUEL_COMPARISON_TOLERANCE
+            ):
                 continue
 
-            purchase_quantity = max(
+            raw_purchase_quantity = max(
                 0.0,
                 required_departure_fuel - arrival_fuel,
             )
 
-            if purchase_quantity <= 0.000001:
+            if raw_purchase_quantity <= FUEL_COMPARISON_TOLERANCE:
                 continue
 
-            if purchase_quantity > (
-                tank_capacity_gallons - arrival_fuel
-            ) + 0.000001:
+            purchase_quantity = _round_purchase_up(
+                raw_purchase_quantity
+            )
+
+            if (
+                purchase_quantity
+                > tank_capacity_gallons
+                - arrival_fuel
+                + FUEL_COMPARISON_TOLERANCE
+            ):
                 continue
 
             alternatives.append(
@@ -551,14 +580,10 @@ def _build_alternatives(
                         arrival_fuel,
                         2,
                     ),
-                    "recommended_purchase_gallons": round(
-                        purchase_quantity,
-                        2,
-                    ),
+                    "recommended_purchase_gallons": purchase_quantity,
                 }
             )
 
-        # Show the most affordable alternatives first.
         alternatives.sort(
             key=lambda item: item["retail_price"]
         )
@@ -658,7 +683,6 @@ def optimize_fuel_stops(
             "Unsupported station price preference."
         )
 
-    # Enforce the application's minimum one-gallon reserve.
     effective_destination_reserve = max(
         MINIMUM_FUEL_RESERVE_GALLONS,
         desired_reserve,
@@ -690,12 +714,6 @@ def optimize_fuel_stops(
     else:
         median_price = 0.0
 
-    # Search every possible stop count, starting with the count
-    # closest to the driver's requested target.
-    #
-    # If two counts are equally close, prefer fewer stops.
-    # This guarantees that zero stops is considered when appropriate,
-    # even if the requested count exceeds the available station count.
     maximum_count = min(
         len(prepared_stations),
         8,
@@ -731,9 +749,6 @@ def optimize_fuel_stops(
             selected_count = count
             break
 
-    # Return a consistent response when no safe plan exists.
-    # None indicates that arrival fuel cannot be estimated from
-    # a valid refuelling plan.
     if selected_plan is None:
         return {
             "feasible": False,
@@ -743,7 +758,7 @@ def optimize_fuel_stops(
             "adjustment_required": True,
             "message": (
                 "No fuel-safe stop plan could be found with the "
-                "available accepted and priced station locations."
+                "available priced station locations."
             ),
             "station_count_available": len(prepared_stations),
             "station_price_preference": station_price_preference,
@@ -771,7 +786,6 @@ def optimize_fuel_stops(
             },
         }
 
-    # Build alternative stations for every planned stop.
     alternatives = _build_alternatives(
         planned_stops=selected_plan["stops"],
         stations=prepared_stations,
@@ -788,8 +802,8 @@ def optimize_fuel_stops(
         "The requested number of fuel stops is feasible."
         if target_was_met
         else (
-            f"The requested {target_stop_count} stops were not feasible. "
-            f"A plan with {selected_count} stops was found instead."
+            f"The requested {target_stop_count} fuel stops were not "
+            f"feasible. A plan with {selected_count} stops was found."
         )
     )
 

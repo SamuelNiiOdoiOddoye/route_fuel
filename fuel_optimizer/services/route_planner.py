@@ -5,10 +5,11 @@ and fuel-stop optimization.
 
 Data sources:
 - Geoapify: address geocoding and driving route geometry.
-- OpenStreetMap: accepted fuel-station coordinates.
+- OpenStreetMap: fuel-station candidate coordinates.
 - Assessment CSV: original fuel prices.
 
 Fuel prices are never obtained from Geoapify or OpenStreetMap.
+OSM candidate locations may be unverified; their status is disclosed.
 """
 
 from typing import Any
@@ -60,20 +61,17 @@ def plan_route(
     Expected fuel consumption uses average MPG.
     Fuel safety checks use conservative lower-bound MPG.
 
-    Only stations with explicitly accepted OSM locations and
-    original assessment CSV prices can be used by the optimizer.
+    Accepted and unverified OSM candidates can be used, but their
+    verification status is preserved in the station data.
+    Fuel prices always come from the original assessment dataset.
     """
 
     try:
-        # ---------------------------------------------------------
-        # 1. Resolve the origin and destination addresses.
-        # ---------------------------------------------------------
+        # 1. Resolve the origin and destination.
         origin_location = geocode_address(origin)
         destination_location = geocode_address(destination)
 
-        # ---------------------------------------------------------
         # 2. Retrieve the driving route from Geoapify.
-        # ---------------------------------------------------------
         route = get_driving_route(
             start_latitude=origin_location["latitude"],
             start_longitude=origin_location["longitude"],
@@ -85,9 +83,7 @@ def plan_route(
             route["distance_meters"]
         )
 
-        # ---------------------------------------------------------
         # 3. Calculate expected and conservative fuel consumption.
-        # ---------------------------------------------------------
         mpg_estimates = calculate_mpg_estimates(
             fuel_economy_mpg
         )
@@ -102,22 +98,36 @@ def plan_route(
             mpg_estimates["lower_mpg"],
         )
 
-        # ---------------------------------------------------------
-        # 4. Retrieve accepted station locations and original prices.
-        # ---------------------------------------------------------
+        # 4. Retrieve assessment-priced stations with OSM locations.
         usable_stations = get_usable_fuel_stations()
 
-        # ---------------------------------------------------------
-        # 5. Project accepted stations onto the driving route.
-        # ---------------------------------------------------------
+        verified_station_count = sum(
+            1
+            for station in usable_stations
+            if station["location_verified"]
+        )
+
+        unverified_station_count = (
+            len(usable_stations) - verified_station_count
+        )
+
+        # 5. Project candidate locations onto the driving route.
         positioned_stations = project_stations_to_route(
             stations=usable_stations,
             route_geometry=route["geometry"],
         )
 
-        # ---------------------------------------------------------
+        positioned_verified_count = sum(
+            1
+            for station in positioned_stations
+            if station["location_verified"]
+        )
+
+        positioned_unverified_count = (
+            len(positioned_stations) - positioned_verified_count
+        )
+
         # 6. Optimize the requested number of fuel stops.
-        # ---------------------------------------------------------
         fuel_stop_plan = optimize_fuel_stops(
             stations=positioned_stations,
             route_distance_miles=distance_miles,
@@ -131,19 +141,14 @@ def plan_route(
             station_price_preference=station_price_preference,
         )
 
-        # ---------------------------------------------------------
-        # 7. Retrieve nearby live station candidates for reference.
-        #
-        # These locations are not matched to CSV prices and are
-        # never passed to the optimizer.
-        # ---------------------------------------------------------
+        # 7. Retrieve live Geoapify station candidates for reference.
+        # These candidates have no assessment-price association and
+        # are not passed to the optimizer.
         live_station_candidates = find_fuel_stations_along_route(
             route_geometry=route["geometry"],
         )
 
-        # ---------------------------------------------------------
         # 8. Assemble the response.
-        # ---------------------------------------------------------
         return {
             "origin": {
                 "input": origin,
@@ -180,26 +185,26 @@ def plan_route(
             },
             "fuel_stop_plan": fuel_stop_plan,
             "station_data": {
-                "accepted_priced_station_count": len(
-                    usable_stations
-                ),
-                "positioned_station_count": len(
-                    positioned_stations
-                ),
-                "live_candidate_count": len(
-                    live_station_candidates
-                ),
-                "price_source": (
-                    "Original assessment CSV dataset"
-                ),
-                "location_source": (
-                    "Accepted OpenStreetMap candidates"
+                "priced_station_count": len(usable_stations),
+                "verified_location_count": verified_station_count,
+                "unverified_location_count": unverified_station_count,
+                "positioned_station_count": len(positioned_stations),
+                "positioned_verified_count": positioned_verified_count,
+                "positioned_unverified_count": positioned_unverified_count,
+                "live_candidate_count": len(live_station_candidates),
+                "price_source": "Original assessment CSV dataset",
+                "location_source": "OpenStreetMap candidate coordinates",
+                "location_accuracy_note": (
+                    "OSM candidate coordinates are used as supplied. "
+                    "Some locations are unverified and may be approximate. "
+                    "Location confidence scores are heuristic, not "
+                    "statistical probabilities. Verify a station before "
+                    "relying on its location for an actual journey."
                 ),
                 "live_candidate_note": (
-                    "Live Geoapify station candidates are "
-                    "location references only. They are not "
-                    "matched to assessment fuel prices and "
-                    "are excluded from optimization."
+                    "Live Geoapify station candidates are location "
+                    "references only. They are not matched to assessment "
+                    "fuel prices and are excluded from optimization."
                 ),
             },
         }

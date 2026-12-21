@@ -1,22 +1,26 @@
 
 """
-Provides safe access to fuel stations with accepted OpenStreetMap locations.
+Provides fuel station price records with OpenStreetMap locations.
 
-Fuel prices always come from FuelStation.retail_price, which is imported
-from the assessment's original Excel/CSV dataset.
+Fuel prices always come from FuelStation.retail_price, imported from
+the original assessment dataset.
 
-Only explicitly accepted OSM candidates are eligible for use.
-Unreviewed candidates are never automatically promoted.
+Review candidates can be used for the MVP, but their unverified
+status is explicitly preserved.
 """
 
 import math
 from typing import Any
 
-from django.db.models import Count
-
-from fuel_optimizer.models import (
-    FuelStationLocationCandidate,
+from django.db.models import (
+    Case,
+    Count,
+    IntegerField,
+    Value,
+    When,
 )
+
+from fuel_optimizer.models import FuelStationLocationCandidate
 
 
 OSM_PROVIDER = "openstreetmap"
@@ -24,28 +28,28 @@ OSM_PROVIDER = "openstreetmap"
 
 def get_usable_fuel_stations() -> list[dict[str, Any]]:
     """
-    Return fuel-price records with usable, accepted OSM coordinates.
+    Return assessment fuel stations with usable OSM coordinates.
 
-    Safety rules:
-    1. Only accepted OpenStreetMap candidates are considered.
-    2. An OSM feature linked to multiple fuel-price records is excluded.
-    3. If one price record has multiple accepted candidates, use its
-       highest-confidence candidate.
-    4. The price is always read from the original FuelStation record.
-
-    Returns:
-        A list of dictionaries containing station details, the original
-        dataset price, and the accepted OSM location.
+    Rules:
+    1. Include accepted and review OSM candidates.
+    2. Exclude rejected candidates.
+    3. Exclude OSM features linked to multiple assessment stations.
+    4. Prefer accepted candidates over review candidates.
+    5. Within each status, prefer the highest-confidence candidate.
+    6. Use the original assessment dataset fuel price.
+    7. Preserve location verification status.
     """
 
-    # Find OSM features that have been accepted against more than one
-    # fuel-price record. Such features are ambiguous and must be excluded.
+    eligible_statuses = [
+        FuelStationLocationCandidate.CandidateStatus.REVIEW,
+        FuelStationLocationCandidate.CandidateStatus.ACCEPTED,
+    ]
+
+    # Exclude OSM features associated with multiple assessment records.
     duplicated_features = (
         FuelStationLocationCandidate.objects
         .filter(
-            candidate_status=(
-                FuelStationLocationCandidate.CandidateStatus.ACCEPTED
-            ),
+            candidate_status__in=eligible_statuses,
             location_provider__iexact=OSM_PROVIDER,
         )
         .values("external_place_id")
@@ -61,19 +65,30 @@ def get_usable_fuel_stations() -> list[dict[str, Any]]:
 
     duplicated_feature_ids = set(duplicated_features)
 
-    # Retrieve only explicitly accepted OSM candidates.
-    # Highest-confidence candidates are considered first for each station.
+    # Accepted candidates have priority over review candidates.
+    # Confidence is used to rank candidates within each status.
     candidates = (
         FuelStationLocationCandidate.objects
         .filter(
-            candidate_status=(
-                FuelStationLocationCandidate.CandidateStatus.ACCEPTED
-            ),
+            candidate_status__in=eligible_statuses,
             location_provider__iexact=OSM_PROVIDER,
         )
         .select_related("fuel_station")
+        .annotate(
+            status_priority=Case(
+                When(
+                    candidate_status=(
+                        FuelStationLocationCandidate.CandidateStatus.ACCEPTED
+                    ),
+                    then=Value(0),
+                ),
+                default=Value(1),
+                output_field=IntegerField(),
+            )
+        )
         .order_by(
             "fuel_station_id",
+            "status_priority",
             "-confidence",
             "id",
         )
@@ -85,16 +100,14 @@ def get_usable_fuel_stations() -> list[dict[str, Any]]:
     for candidate in candidates:
         station = candidate.fuel_station
 
-        # Do not use an OSM feature that has competing accepted
-        # associations with other fuel-price records.
         if candidate.external_place_id in duplicated_feature_ids:
             continue
 
-        # One output location per original fuel-price record.
+        # One location per original assessment station.
         if station.pk in included_station_ids:
             continue
 
-        # Reject invalid coordinates instead of passing them downstream.
+        # Reject invalid coordinates.
         if not (
             math.isfinite(candidate.latitude)
             and math.isfinite(candidate.longitude)
@@ -102,6 +115,11 @@ def get_usable_fuel_stations() -> list[dict[str, Any]]:
             and -180 <= candidate.longitude <= 180
         ):
             continue
+
+        location_verified = (
+            candidate.candidate_status
+            == FuelStationLocationCandidate.CandidateStatus.ACCEPTED
+        )
 
         usable_stations.append(
             {
@@ -111,18 +129,20 @@ def get_usable_fuel_stations() -> list[dict[str, Any]]:
                 "city": station.city,
                 "state": station.state,
 
-                # This is the original Excel-imported fuel price.
+                # Original assessment dataset price.
                 "retail_price": station.retail_price,
 
-                # These coordinates come from the accepted OSM candidate.
+                # OSM candidate coordinates.
                 "latitude": candidate.latitude,
                 "longitude": candidate.longitude,
 
-                # Retain matching information for traceability.
+                # Location provenance and review information.
                 "location_provider": candidate.location_provider,
                 "external_place_id": candidate.external_place_id,
                 "location_confidence": candidate.confidence,
                 "candidate_id": candidate.pk,
+                "candidate_status": candidate.candidate_status,
+                "location_verified": location_verified,
             }
         )
 

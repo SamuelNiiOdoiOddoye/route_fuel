@@ -27,7 +27,6 @@ from fuel_optimizer.services.route_planner import (
 )
 
 
-# Shared test inputs for the route planner.
 ROUTE_INPUTS = {
     "origin": "Oklahoma City, OK",
     "destination": "Tulsa, OK",
@@ -174,8 +173,6 @@ class RoutePlannerTests(SimpleTestCase):
     """Tests for the integrated route and fuel-stop planning service."""
 
     def setUp(self):
-        """Prepare reusable mocked journey and station data."""
-
         self.origin_location = {
             "latitude": 35.0,
             "longitude": -97.0,
@@ -203,8 +200,7 @@ class RoutePlannerTests(SimpleTestCase):
             "polyline6": "test-polyline",
         }
 
-        # This price is deliberately supplied as a dataset value.
-        # The optimizer must not obtain prices from Geoapify.
+        # Assessment dataset price with an unverified OSM location.
         self.usable_station = {
             "station_id": 1001,
             "name": "Test Fuel Station",
@@ -218,9 +214,10 @@ class RoutePlannerTests(SimpleTestCase):
             "external_place_id": "way/1001",
             "location_confidence": 0.95,
             "candidate_id": 1,
+            "candidate_status": "review",
+            "location_verified": False,
         }
 
-        # The station has already been projected onto the route.
         self.positioned_station = {
             **self.usable_station,
             "route_distance_miles": 150.0,
@@ -228,14 +225,9 @@ class RoutePlannerTests(SimpleTestCase):
         }
 
     def _mock_route_services(self):
-        """
-        Return patches for the external and data-access dependencies.
+        """Mock external services and station-data dependencies."""
 
-        The station-location projection is mocked separately from
-        the original price and accepted-location data retrieval.
-        """
-
-        patches = [
+        return [
             patch(
                 "fuel_optimizer.services.route_planner.geocode_address",
                 side_effect=[
@@ -262,8 +254,6 @@ class RoutePlannerTests(SimpleTestCase):
                 ],
             ),
         ]
-
-        return patches
 
     def test_generates_route_and_fuel_estimates(self):
         """The planner should return route and MPG estimates."""
@@ -308,7 +298,7 @@ class RoutePlannerTests(SimpleTestCase):
         self.assertEqual(geocode.call_count, 2)
 
     def test_includes_vehicle_and_fuel_stop_plan_inputs(self):
-        """The planner should use and return the driver's inputs."""
+        """The planner should use the driver's planning inputs."""
 
         patches = self._mock_route_services()
 
@@ -321,7 +311,6 @@ class RoutePlannerTests(SimpleTestCase):
         ):
             result = plan_route(**ROUTE_INPUTS)
 
-        # Match the actual field names returned by the optimizer.
         self.assertEqual(
             result["fuel_stop_plan"]["target_stop_count"],
             ROUTE_INPUTS["target_stop_count"],
@@ -336,26 +325,23 @@ class RoutePlannerTests(SimpleTestCase):
             result["fuel_stop_plan"]["target_was_met"]
         )
 
-        self.assertEqual(
-            result["station_data"]["accepted_priced_station_count"],
-            1,
-        )
+        station_data = result["station_data"]
 
-        self.assertEqual(
-            result["station_data"]["positioned_station_count"],
-            1,
-        )
+        self.assertEqual(station_data["priced_station_count"], 1)
+        self.assertEqual(station_data["verified_location_count"], 0)
+        self.assertEqual(station_data["unverified_location_count"], 1)
 
-        self.assertEqual(
-            result["station_data"]["live_candidate_count"],
-            1,
-        )
+        self.assertEqual(station_data["positioned_station_count"], 1)
+        self.assertEqual(station_data["positioned_verified_count"], 0)
+        self.assertEqual(station_data["positioned_unverified_count"], 1)
 
-    def test_uses_assessment_price_and_accepted_station_data(self):
+        self.assertEqual(station_data["live_candidate_count"], 1)
+
+    def test_uses_assessment_prices_and_discloses_unverified_locations(self):
         """
-        Only accepted priced station records should reach the optimizer.
+        Assessment prices and OSM candidate locations reach the optimizer.
 
-        Live Geoapify candidates are kept separate from the optimizer.
+        Live Geoapify candidates remain separate from the optimizer.
         """
 
         patches = self._mock_route_services()
@@ -378,14 +364,21 @@ class RoutePlannerTests(SimpleTestCase):
         get_usable.assert_called_once()
         project.assert_called_once()
 
+        station_data = result["station_data"]
+
         self.assertEqual(
-            result["station_data"]["price_source"],
+            station_data["price_source"],
             "Original assessment CSV dataset",
         )
 
         self.assertEqual(
-            result["station_data"]["location_source"],
-            "Accepted OpenStreetMap candidates",
+            station_data["location_source"],
+            "OpenStreetMap candidate coordinates",
+        )
+
+        self.assertIn(
+            "unverified",
+            station_data["location_accuracy_note"].lower(),
         )
 
     def test_wraps_geocoding_errors(self):
