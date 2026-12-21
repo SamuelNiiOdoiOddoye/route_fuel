@@ -72,7 +72,10 @@ def validate_optimizer_inputs(
         raise StopOptimizationError(
             "Target stop count must be a non-negative integer or null."
         )
-    if station_price_preference not in VALID_PRICE_PREFERENCES:
+    if (
+        not isinstance(station_price_preference, str)
+        or station_price_preference not in VALID_PRICE_PREFERENCES
+    ):
         raise StopOptimizationError("Unsupported station price preference.")
 
     destination_reserve = max(
