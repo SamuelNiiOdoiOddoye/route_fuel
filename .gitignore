@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local OpenStreetMap datasets and generated files
+/data/osm/
