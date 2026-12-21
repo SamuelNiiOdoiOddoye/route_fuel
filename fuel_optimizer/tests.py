@@ -499,6 +499,8 @@ class RouteStationPositionCacheTests(TestCase):
             **self.stations[0],
             "latitude": 35.6,
         }
+        # Simulate a source-record edit, which invalidates saved projections.
+        RouteStationPositionCache.objects.all().delete()
         get_stations.return_value = [changed_station]
         project_stations.return_value = [
             {
