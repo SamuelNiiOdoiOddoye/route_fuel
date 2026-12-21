@@ -46,13 +46,13 @@ class _PlanLabel:
     stop_count: int
 
     @property
-    def key(self) -> tuple[float, float, float, int]:
+    def key(self) -> tuple[float, int, float, float]:
         """Return the deterministic objective and stop-count key."""
         return (
             self.primary,
+            self.stop_count,
             self.secondary,
             self.tertiary,
-            self.stop_count,
         )
 
 
