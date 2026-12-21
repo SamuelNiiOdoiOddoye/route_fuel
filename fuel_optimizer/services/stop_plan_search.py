@@ -388,7 +388,9 @@ def _find_best_exact_count(
     best_terminal: _PlanLabel | None = None
 
     for count in range(1, stop_count + 1):
-        for index, label in sorted(layers[count].items()):
+        # Layers are populated by ascending source-station index, so dict
+        # insertion order already follows route order without an extra sort.
+        for index, label in layers[count].items():
             station = stations[index]
             arrival_fuel = (
                 first_arrivals[index]
