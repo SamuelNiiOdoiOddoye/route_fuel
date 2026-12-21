@@ -67,8 +67,8 @@ def _normal_arrival_fuel(
         unrefuelled_fuel - MINIMUM_FUEL_RESERVE_GALLONS
     ) % 0.01
 
-    # Avoid floating-point noise turning an exact cent boundary into a
-    # remainder of almost one cent.
+    # Snap only values effectively equal to zero; a remainder near one cent
+    # is real surplus created by a very small positive purchase.
     if remainder < FUEL_COMPARISON_TOLERANCE:
         remainder = 0.0
 
