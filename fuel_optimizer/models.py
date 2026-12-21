@@ -211,7 +211,10 @@ class RouteStationPositionCache(models.Model):
 
     class Meta:
         indexes = [
-            models.Index(fields=["updated_at"]),
+            models.Index(
+                fields=["updated_at"],
+                name="fuel_route_cache_updated",
+            ),
         ]
 
     def __str__(self):
