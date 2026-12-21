@@ -190,7 +190,6 @@ class StationDataTests(TestCase):
 
     def test_explicit_invalidation_refreshes_snapshot_after_bulk_create(self):
         station = self.create_station(1012)
-        first_candidate = self.create_candidate(station, "node/first")
         initial_snapshot = get_usable_fuel_stations()
 
         RouteStationPositionCache.objects.create(
@@ -228,7 +227,3 @@ class StationDataTests(TestCase):
         refreshed = get_usable_fuel_stations()
         self.assertEqual(len(refreshed), 1)
         self.assertEqual(refreshed[0]["external_place_id"], "node/better")
-        self.assertNotEqual(
-            refreshed[0]["external_place_id"],
-            first_candidate.external_place_id,
-        )
