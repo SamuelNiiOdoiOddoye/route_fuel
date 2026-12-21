@@ -17,6 +17,7 @@ Station coordinates are supplied by the station-data service.
 This module does not retrieve routes, stations, or fuel prices.
 """
 
+from typing import Any
 
 from fuel_optimizer.services.fuel_calculator import (
     MINIMUM_FUEL_RESERVE_GALLONS,
@@ -170,7 +171,7 @@ def optimize_fuel_stops(
         preference=station_price_preference,
     )
 
-    if selected_plan is None:
+    if selected_plan is None or selected_count is None:
         return build_infeasible_plan_response(
             target_stop_count=target_stop_count,
             station_count=len(prepared_stations),
