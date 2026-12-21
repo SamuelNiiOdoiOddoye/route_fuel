@@ -6,7 +6,7 @@ from fuel_optimizer.services.stop_plan_evaluation import (
     _evaluate_plan,
     _prepare_stations,
 )
-from fuel_optimizer.services.stop_plan_search import _find_plans
+from fuel_optimizer.services.stop_plan_search import find_best_plan
 
 
 class FuelStopPrecisionRegressionTests(SimpleTestCase):
@@ -76,19 +76,19 @@ class FuelStopPrecisionRegressionTests(SimpleTestCase):
             self.route_distance,
         )
 
-        plans = _find_plans(
+        plan, selected_count = find_best_plan(
             stations=prepared,
-            stop_count=1,
             route_distance_miles=self.route_distance,
             current_fuel_gallons=4.0,
             tank_capacity_gallons=15.0,
             lower_mpg=23.75,
             average_mpg=25.0,
             destination_reserve_gallons=2.0,
+            target_stop_count=1,
             preference="cheapest",
-            median_price=2.884,
         )
 
-        # The search deliberately retains only the winning feasible plan.
-        self.assertEqual(len(plans), 1)
-        self.assertEqual(plans[0]["stops"][0]["station_id"], 72652)
+        self.assertIsNotNone(plan)
+        self.assertEqual(selected_count, 1)
+        assert plan is not None
+        self.assertEqual(plan["stops"][0]["station_id"], 72652)
