@@ -11,11 +11,15 @@ This document describes the responsibilities and data flow of the Route Fuel Opt
 3. `geocoding.py` resolves origin/destination addresses through Geoapify.
 4. `geoapify.py` retrieves a driving route and normalizes the provider response.
 5. `station_data.py` loads assessment-priced stations with eligible OSM candidate coordinates.
-6. `route_geometry.py` projects candidate locations onto the route and calculates along-route distance and detour distance.
-7. `stop_optimizer.py` coordinates validation, search, alternative selection, and response formatting.
+6. `route_geometry.py` uses a conservative geographic grid index to narrow candidate route edges, then projects candidate locations and calculates along-route distance and detour distance.
+7. `stop_optimizer.py` coordinates validation, exact search, alternative selection, and response formatting.
 8. `route_response.py` and related response modules produce the API payload and GeoJSON map features.
 
 The view owns HTTP concerns. Domain calculations and provider adapters remain in services so they can be tested independently.
+
+### Route-station projection index
+
+`route_geometry.py` builds a geographic grid index over route-edge bounding boxes expanded by the configured corridor. Each station lookup checks only the route edges indexed in the station's grid cell. The index is a conservative candidate-pruning layer: exact point-to-segment projection, haversine distance, corridor filtering, along-route distance, and encounter ordering remain the final calculations. This reduces repeated Python-level station-by-edge comparisons on dense route geometries without changing the fuel-stop optimizer.
 
 ## Data model
 
