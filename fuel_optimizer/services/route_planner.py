@@ -86,8 +86,14 @@ def _position_station_candidates(
         usable = cached.get("usable_stations")
         positioned = cached.get("positioned_stations")
         if isinstance(usable, list) and isinstance(positioned, list):
+            logger.info(
+                "route_station_cache=hit usable=%d positioned=%d",
+                len(usable),
+                len(positioned),
+            )
             return usable, positioned
 
+    logger.info("route_station_cache=miss")
     usable_stations = get_usable_fuel_stations()
     positioned_stations = project_stations_to_route(
         stations=usable_stations,
