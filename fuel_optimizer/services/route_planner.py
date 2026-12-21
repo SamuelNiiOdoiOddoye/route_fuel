@@ -13,6 +13,8 @@ OSM candidate locations may be unverified; their status is disclosed.
 """
 
 from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from statistics import median
 
 from fuel_optimizer.services.fuel_calculator import (
     calculate_fuel_consumption,
@@ -26,7 +28,6 @@ from fuel_optimizer.services.geocoding import (
 from fuel_optimizer.services.geoapify import (
     get_driving_route,
     GeoapifyError,
-    find_fuel_stations_along_route,
 )
 from fuel_optimizer.services.route_geometry import (
     project_stations_to_route,
@@ -52,7 +53,7 @@ def plan_route(
     tank_capacity_gallons: float,
     current_fuel_gallons: float,
     desired_remaining_fuel_gallons: float,
-    target_stop_count: int,
+    target_stop_count: int | None,
     station_price_preference: str,
 ) -> dict[str, Any]:
     """
@@ -67,9 +68,15 @@ def plan_route(
     """
 
     try:
-        # 1. Resolve the origin and destination.
-        origin_location = geocode_address(origin)
-        destination_location = geocode_address(destination)
+        # 1. Geocode both endpoints concurrently to reduce request latency.
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            origin_future = executor.submit(geocode_address, origin)
+            destination_future = executor.submit(
+                geocode_address,
+                destination,
+            )
+            origin_location = origin_future.result()
+            destination_location = destination_future.result()
 
         # 2. Retrieve the driving route from Geoapify.
         route = get_driving_route(
@@ -141,11 +148,20 @@ def plan_route(
             station_price_preference=station_price_preference,
         )
 
-        # 7. Retrieve live Geoapify station candidates for reference.
-        # These candidates have no assessment-price association and
-        # are not passed to the optimizer.
-        live_station_candidates = find_fuel_stations_along_route(
-            route_geometry=route["geometry"],
+        # 7. Estimate the value of fuel consumed over the entire journey.
+        # This uses the median assessment price of stations positioned
+        # along this route. It is an estimate, not the historical receipt
+        # price of fuel already in the tank.
+        route_prices = [
+            float(station["retail_price"])
+            for station in positioned_stations
+            if station.get("retail_price") is not None
+        ]
+        reference_price = median(route_prices) if route_prices else None
+        estimated_consumed_fuel_cost = (
+            round(expected_fuel * reference_price, 2)
+            if reference_price is not None
+            else None
         )
 
         # 8. Assemble the response.
@@ -183,6 +199,25 @@ def plan_route(
                     2,
                 ),
             },
+            "fuel_cost_estimates": {
+                "estimated_cost_of_fuel_consumed": estimated_consumed_fuel_cost,
+                "reference_price_per_gallon": (
+                    round(reference_price, 4)
+                    if reference_price is not None
+                    else None
+                ),
+                "price_basis": (
+                    "Median assessment-dataset price among stations "
+                    "positioned along this route."
+                ),
+                "note": (
+                    "This estimates the value of all fuel consumed, "
+                    "including fuel already in the tank. It is not a "
+                    "record of the historical price paid for starting fuel. "
+                    "Fuel purchases at planned stops are reported separately "
+                    "in fuel_stop_plan.summary.estimated_fuel_cost."
+                ),
+            },
             "fuel_stop_plan": fuel_stop_plan,
             "station_data": {
                 "priced_station_count": len(usable_stations),
@@ -191,7 +226,6 @@ def plan_route(
                 "positioned_station_count": len(positioned_stations),
                 "positioned_verified_count": positioned_verified_count,
                 "positioned_unverified_count": positioned_unverified_count,
-                "live_candidate_count": len(live_station_candidates),
                 "price_source": "Original assessment CSV dataset",
                 "location_source": "OpenStreetMap candidate coordinates",
                 "location_accuracy_note": (
@@ -201,10 +235,9 @@ def plan_route(
                     "statistical probabilities. Verify a station before "
                     "relying on its location for an actual journey."
                 ),
-                "live_candidate_note": (
-                    "Live Geoapify station candidates are location "
-                    "references only. They are not matched to assessment "
-                    "fuel prices and are excluded from optimization."
+                "external_station_search": (
+                    "Not requested. Fuel-stop optimization uses only "
+                    "assessment-priced stations with OSM candidate coordinates."
                 ),
             },
         }
