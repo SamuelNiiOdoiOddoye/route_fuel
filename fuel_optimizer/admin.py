@@ -16,6 +16,7 @@ from fuel_optimizer.models import (
     FuelStation,
     FuelStationLocationCandidate,
 )
+from fuel_optimizer.signals import invalidate_station_caches
 
 
 @admin.register(FuelStation)
