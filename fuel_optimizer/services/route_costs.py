@@ -1,5 +1,6 @@
 """Fuel-cost estimates derived only from assessment-dataset station prices."""
 
+import math
 from statistics import median
 from typing import Any
 
@@ -15,7 +16,7 @@ def _extract_prices(stations: list[dict[str, Any]]) -> list[float]:
             price = float(raw_price)
         except (TypeError, ValueError, OverflowError):
             continue
-        if price > 0:
+        if math.isfinite(price) and price > 0:
             prices.append(price)
     return prices
 
