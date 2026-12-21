@@ -8,7 +8,10 @@ from fuel_optimizer.models import (
     RouteStationPositionCache,
     StationDatasetCache,
 )
-from fuel_optimizer.services.cache_invalidation import invalidate_station_caches
+from fuel_optimizer.services.cache_invalidation import (
+    invalidate_station_caches,
+    suspend_station_cache_invalidation,
+)
 from fuel_optimizer.services.station_data import get_usable_fuel_stations
 
 
@@ -226,3 +229,27 @@ class StationDataTests(TestCase):
         refreshed = get_usable_fuel_stations()
         self.assertEqual(len(refreshed), 1)
         self.assertEqual(refreshed[0]["external_place_id"], "node/better")
+
+    def test_bulk_import_context_suppresses_repeated_signal_invalidation(self):
+        station = self.create_station(1013)
+        candidate = self.create_candidate(station, "node/1013")
+        snapshot = get_usable_fuel_stations()
+        RouteStationPositionCache.objects.create(
+            route_key="b" * 64,
+            positions={
+                "usable_stations": snapshot,
+                "positioned_stations": [],
+            },
+        )
+
+        with suspend_station_cache_invalidation():
+            candidate.latitude = 30.4
+            candidate.save(update_fields=["latitude"])
+
+        self.assertTrue(StationDatasetCache.objects.exists())
+        self.assertTrue(RouteStationPositionCache.objects.exists())
+
+        invalidate_station_caches()
+
+        self.assertFalse(StationDatasetCache.objects.exists())
+        self.assertFalse(RouteStationPositionCache.objects.exists())
