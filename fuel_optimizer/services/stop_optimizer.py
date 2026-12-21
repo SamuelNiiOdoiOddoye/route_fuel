@@ -611,7 +611,7 @@ def optimize_fuel_stops(
     tank_capacity_gallons: float,
     current_fuel_gallons: float,
     desired_remaining_fuel_gallons: float,
-    target_stop_count: int,
+    target_stop_count: int | None,
     station_price_preference: str = "no_preference",
     variation_percent: float = 5.0,
 ) -> dict[str, Any]:
@@ -755,7 +755,7 @@ def optimize_fuel_stops(
 
         if plans:
             if target_stop_count is None:
-                automatic_candidates.extend(plans)
+                automatic_candidates.append(plans[0])
             else:
                 selected_plan = plans[0]
                 selected_count = count
@@ -851,6 +851,13 @@ def optimize_fuel_stops(
         ),
         "planned_stops": selected_plan["stops"],
         "alternatives": alternatives,
+        "alternative_station_note": (
+            "Alternatives are checked as replacements for the corresponding "
+            "planned stop and for reachability to the next planned stop. "
+            "If an alternative is used, recalculate the remaining journey "
+            "from the vehicle's actual location and fuel level before "
+            "continuing, because downstream purchase quantities may change."
+        ),
         "summary": {
             "stop_count": selected_plan["stop_count"],
             "total_purchase_gallons": selected_plan[
