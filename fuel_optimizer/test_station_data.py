@@ -1,4 +1,3 @@
-
 from decimal import Decimal
 
 from django.test import TestCase
@@ -90,8 +89,9 @@ class StationDataTests(TestCase):
         results = get_usable_fuel_stations()
 
         self.assertEqual(len(results), 1)
+        # JSONField snapshots store prices as strings to preserve precision.
         self.assertEqual(
-            results[0]["retail_price"],
+            Decimal(results[0]["retail_price"]),
             Decimal("3.25900000"),
         )
 
