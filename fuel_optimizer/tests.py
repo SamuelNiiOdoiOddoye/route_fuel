@@ -174,7 +174,7 @@ class RefuellingTests(SimpleTestCase):
             )
 
 
-class RoutePlannerTests(SimpleTestCase):
+class RoutePlannerTests(TestCase):
     """Tests for the integrated route and fuel-stop planning service."""
 
     def setUp(self):
