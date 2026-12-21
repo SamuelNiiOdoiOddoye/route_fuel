@@ -1,8 +1,6 @@
 """Validation tests for the route-preview request contract."""
 
 from django.test import SimpleTestCase
-from rest_framework.exceptions import ErrorDetail
-
 from fuel_optimizer.serializers import RouteRequestSerializer
 
 
