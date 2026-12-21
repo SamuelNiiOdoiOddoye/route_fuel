@@ -1,6 +1,8 @@
 """Shared constants and precision helpers for fuel-stop planning."""
 
+import math
 from decimal import Decimal, ROUND_CEILING
+from typing import Any
 
 
 # Small tolerance for floating-point comparisons at fuel-reserve boundaries.
@@ -30,3 +32,18 @@ def round_purchase_up(quantity: float) -> float:
 
 class StopOptimizationError(ValueError):
     """Raised when fuel-stop optimization inputs are invalid."""
+
+
+def finite_number(value: Any, field_name: str) -> float:
+    """Convert an input to a finite float or raise a domain validation error."""
+    if isinstance(value, bool):
+        raise StopOptimizationError(f"{field_name} must be a valid number.")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise StopOptimizationError(
+            f"{field_name} must be a valid number."
+        ) from exc
+    if not math.isfinite(number):
+        raise StopOptimizationError(f"{field_name} must be a finite number.")
+    return number
