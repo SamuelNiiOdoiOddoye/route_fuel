@@ -214,6 +214,9 @@ class FuelStationLocationCandidateAdmin(admin.ModelAdmin):
             )
         )
 
+        if updated:
+            invalidate_station_caches()
+
         self.message_user(
             request,
             f"{updated} candidate(s) rejected.",
