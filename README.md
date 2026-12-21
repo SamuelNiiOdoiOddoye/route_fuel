@@ -23,6 +23,7 @@ OSM and Geoapify data do not replace or invent assessment fuel prices.
 - [Project structure](#project-structure)
 - [Caching and performance](#caching-and-performance)
 - [Tests](#tests)
+- [Demo and submission runbook](docs/demo-and-submission.md)
 - [Limitations and operational notes](#limitations-and-operational-notes)
 
 ## Features
@@ -375,6 +376,14 @@ python manage.py test
 The suite uses Django's test runner and mocks external HTTP requests; tests should not need a live Geoapify key or make real API calls.
 
 The GitHub Actions workflow in `.github/workflows/tests.yml` runs the system check and test suite on pushes to `main` / `feature/**` and pull requests targeting `main`.
+
+## Demo and submission runbook
+
+See [docs/demo-and-submission.md](docs/demo-and-submission.md) for the recording checklist, suggested 4–6 minute walkthrough, demonstration requests, and final submission evidence checklist. The guide deliberately distinguishes measured local timings from guaranteed performance and exact optimization over available candidates from real-world dataset completeness.
+
+## Repository conventions
+
+`.editorconfig` defines consistent UTF-8 encoding, LF line endings, final newlines, and indentation for Python and configuration files. `requirements.txt` is the dependency source of truth for this repository.
 
 ## Limitations and operational notes
 
