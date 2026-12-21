@@ -24,10 +24,8 @@ from fuel_optimizer.services.route_geometry import (
 )
 from fuel_optimizer.services.route_response import build_route_response
 from fuel_optimizer.services.station_data import get_usable_fuel_stations
-from fuel_optimizer.services.stop_optimizer import (
-    StopOptimizationError,
-    optimize_fuel_stops,
-)
+from fuel_optimizer.services.stop_optimizer import optimize_fuel_stops
+from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
 
 
 class RoutePlanningError(Exception):
