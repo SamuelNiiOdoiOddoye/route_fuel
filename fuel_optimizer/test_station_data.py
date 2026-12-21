@@ -5,15 +5,11 @@ from django.test import TestCase
 from fuel_optimizer.models import (
     FuelStation,
     FuelStationLocationCandidate,
-)
-from fuel_optimizer.services.station_data import (
-    get_usable_fuel_stations,
-)
-from fuel_optimizer.services.cache_invalidation import invalidate_station_caches
-from fuel_optimizer.models import (
     RouteStationPositionCache,
     StationDatasetCache,
 )
+from fuel_optimizer.services.cache_invalidation import invalidate_station_caches
+from fuel_optimizer.services.station_data import get_usable_fuel_stations
 
 
 class StationDataTests(TestCase):
@@ -194,7 +190,10 @@ class StationDataTests(TestCase):
 
         RouteStationPositionCache.objects.create(
             route_key="a" * 64,
-            positions={"usable_stations": initial_snapshot, "positioned_stations": []},
+            positions={
+                "usable_stations": initial_snapshot,
+                "positioned_stations": [],
+            },
         )
         StationDatasetCache.objects.get(pk="osm")
 
