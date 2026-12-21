@@ -58,7 +58,7 @@ The matcher reads the assessment stations from Django and the two extracted OSM 
 - `data/osm/us_station_candidates_v2.csv`
 - `data/osm/us_review_map_v2.html`
 
-The standalone map builder reads the same v2 CSV and writes an interactive review map. It uses the matcher's actual score and evidence columns. The 70% map threshold is only a display classification.
+The standalone map builder reads the same v2 CSV and writes `us_review_map_v2_review.html`, keeping its review map separate from the matcher's own map. It uses the matcher's actual score and evidence columns. The 70% map threshold is only a display classification.
 
 The state filter reads `us_station_candidates_v2.csv` and the Census boundaries. It writes:
 
