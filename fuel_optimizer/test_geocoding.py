@@ -73,6 +73,17 @@ class GeocodingServiceTests(SimpleTestCase):
             geocode_address("Austin, TX")
 
     @patch("fuel_optimizer.services.geocoding.requests.get")
+    def test_out_of_range_coordinates_are_rejected(self, mock_get):
+        response = Mock()
+        response.json.return_value = {
+            "results": [{"lat": 95.0, "lon": -97.0, "formatted": "Invalid"}]
+        }
+        mock_get.return_value = response
+
+        with self.assertRaisesMessage(GeocodingError, "outside valid bounds"):
+            geocode_address("Invalid location")
+
+    @patch("fuel_optimizer.services.geocoding.requests.get")
     def test_network_failure_is_wrapped(self, mock_get):
         import requests
 
