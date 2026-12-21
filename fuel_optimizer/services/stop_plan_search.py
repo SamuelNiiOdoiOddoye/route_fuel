@@ -69,10 +69,7 @@ def _normal_arrival_fuel(
 
     # Avoid floating-point noise turning an exact cent boundary into a
     # remainder of almost one cent.
-    if (
-        remainder < FUEL_COMPARISON_TOLERANCE
-        or 0.01 - remainder < FUEL_COMPARISON_TOLERANCE
-    ):
+    if remainder < FUEL_COMPARISON_TOLERANCE:
         remainder = 0.0
 
     return MINIMUM_FUEL_RESERVE_GALLONS + remainder
