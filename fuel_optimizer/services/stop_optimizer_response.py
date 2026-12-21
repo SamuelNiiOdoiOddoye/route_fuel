@@ -93,16 +93,19 @@ def build_feasible_plan_response(
         target_stop_count is None or selected_count == target_stop_count
     )
     summary = {
-        key: selected_plan[source_key]
-        for key, source_key in {
-            "stop_count": "stop_count",
-            "total_purchase_gallons": "total_purchase_gallons",
-            "estimated_fuel_cost": "estimated_fuel_cost",
-            "expected_consumption_gallons": "expected_consumption_gallons",
-            "conservative_consumption_gallons": "conservative_consumption_gallons",
-            "estimated_arrival_fuel_gallons": "estimated_arrival_fuel_gallons",
-            "total_detour_miles": "total_detour_miles",
-        }.items()
+        "stop_count": selected_plan["stop_count"],
+        "total_purchase_gallons": selected_plan["total_purchase_gallons"],
+        "estimated_fuel_cost": selected_plan["estimated_fuel_cost"],
+        "expected_consumption_gallons": selected_plan[
+            "expected_consumption_gallons"
+        ],
+        "conservative_consumption_gallons": selected_plan[
+            "conservative_consumption_gallons"
+        ],
+        "estimated_arrival_fuel_gallons": selected_plan[
+            "estimated_arrival_fuel_gallons"
+        ],
+        "total_detour_miles": selected_plan["total_detour_miles"],
     }
 
     return {
