@@ -1,56 +1,27 @@
+"""Coordinate fuel-stop validation, search, backup selection, and response building.
 
-"""
-Selects fuel stops along a driving route.
-
-Responsibilities:
-1. Find fuel-safe combinations of the requested number of stops.
-2. Use conservative MPG for fuel safety calculations.
-3. Use average MPG for expected fuel consumption estimates.
-4. Respect tank capacity and the minimum fuel reserve.
-5. Apply the driver's station-price preference only to feasible plans.
-6. Return alternative stations for each planned stop.
-7. Round fuel purchases up to avoid falling below the required reserve.
-
-Fuel prices must come from the original assessment dataset.
-Station coordinates are supplied by the station-data service.
-
-This module does not retrieve routes, stations, or fuel prices.
+Detailed calculations and data preparation live in dedicated modules:
+- stop_optimizer_validation validates request parameters.
+- stop_plan_evaluation evaluates one proposed stop sequence.
+- stop_plan_search finds and ranks feasible sequences.
+- stop_alternatives checks backup stations.
+- stop_optimizer_response serializes feasible and infeasible outcomes.
 """
 
 from typing import Any
 
-from fuel_optimizer.services.fuel_calculator import (
-    MINIMUM_FUEL_RESERVE_GALLONS,
-    calculate_mpg_estimates,
-)
-from fuel_optimizer.services.stop_alternatives import (
-    build_alternatives as _build_alternatives,
-)
-from fuel_optimizer.services.stop_optimizer_utils import (
-    StopOptimizationError,
-    finite_number as _number,
-)
-from fuel_optimizer.services.stop_plan_search import (
-    _find_plans,
-    find_best_plan,
-)
-from fuel_optimizer.services.stop_plan_evaluation import (
-    _evaluate_plan,
-    _prepare_stations,
-)
+from fuel_optimizer.services.fuel_calculator import calculate_mpg_estimates
+from fuel_optimizer.services.stop_alternatives import build_alternatives
 from fuel_optimizer.services.stop_optimizer_response import (
     build_feasible_plan_response,
     build_infeasible_plan_response,
 )
-
-
-VALID_PRICE_PREFERENCES = {
-    "cheapest",
-    "moderate",
-    "expensive",
-    "no_preference",
-}
-
+from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
+from fuel_optimizer.services.stop_optimizer_validation import (
+    validate_optimizer_inputs,
+)
+from fuel_optimizer.services.stop_plan_evaluation import _prepare_stations
+from fuel_optimizer.services.stop_plan_search import find_best_plan
 
 
 def optimize_fuel_stops(
@@ -64,142 +35,71 @@ def optimize_fuel_stops(
     station_price_preference: str = "no_preference",
     variation_percent: float = 5.0,
 ) -> dict[str, Any]:
+    """Return the best safe fuel-stop plan for a validated route.
+
+    A supplied stop count is treated as a target. When it is omitted,
+    the bounded search compares feasible counts and applies the selected
+    price preference. Conservative MPG is always used for safety checks.
     """
-    Optimize fuel stops for a driving journey.
-
-    The requested stop count is treated as the target, not a minimum
-    or maximum.
-
-    If the exact count is infeasible, the optimizer searches for
-    the nearest feasible stop count and explains the adjustment.
-
-    Fuel safety always takes priority over price preference.
-    """
-
-    route_distance = _number(
-        route_distance_miles,
-        "Route distance",
+    inputs = validate_optimizer_inputs(
+        route_distance_miles=route_distance_miles,
+        fuel_economy_mpg=fuel_economy_mpg,
+        tank_capacity_gallons=tank_capacity_gallons,
+        current_fuel_gallons=current_fuel_gallons,
+        desired_remaining_fuel_gallons=desired_remaining_fuel_gallons,
+        target_stop_count=target_stop_count,
+        station_price_preference=station_price_preference,
     )
-    reported_mpg = _number(
-        fuel_economy_mpg,
-        "Fuel economy",
-    )
-    tank_capacity = _number(
-        tank_capacity_gallons,
-        "Tank capacity",
-    )
-    current_fuel = _number(
-        current_fuel_gallons,
-        "Current fuel",
-    )
-    desired_reserve = _number(
-        desired_remaining_fuel_gallons,
-        "Desired remaining fuel",
-    )
-
-    if route_distance <= 0:
-        raise StopOptimizationError(
-            "Route distance must be greater than zero."
-        )
-
-    if reported_mpg <= 0:
-        raise StopOptimizationError(
-            "Fuel economy must be greater than zero."
-        )
-
-    if tank_capacity <= 0:
-        raise StopOptimizationError(
-            "Tank capacity must be greater than zero."
-        )
-
-    if not 0 <= current_fuel <= tank_capacity:
-        raise StopOptimizationError(
-            "Current fuel must be between zero and tank capacity."
-        )
-
-    if not 0 <= desired_reserve <= tank_capacity:
-        raise StopOptimizationError(
-            "Desired remaining fuel must be between zero and tank capacity."
-        )
-
-    if target_stop_count is not None and (
-        isinstance(target_stop_count, bool)
-        or not isinstance(target_stop_count, int)
-        or target_stop_count < 0
-    ):
-        raise StopOptimizationError(
-            "Target stop count must be a non-negative integer or null."
-        )
-
-    if station_price_preference not in VALID_PRICE_PREFERENCES:
-        raise StopOptimizationError(
-            "Unsupported station price preference."
-        )
-
-    effective_destination_reserve = max(
-        MINIMUM_FUEL_RESERVE_GALLONS,
-        desired_reserve,
-    )
-
-    if effective_destination_reserve > tank_capacity:
-        raise StopOptimizationError(
-            "The required destination reserve exceeds tank capacity."
-        )
 
     mpg_estimates = calculate_mpg_estimates(
-        reported_mpg,
+        inputs.fuel_economy_mpg,
         variation_percent,
     )
-
-    lower_mpg = mpg_estimates["lower_mpg"]
-    average_mpg = mpg_estimates["average_mpg"]
-
     prepared_stations = _prepare_stations(
         stations,
-        route_distance,
+        inputs.route_distance_miles,
     )
-
     selected_plan, selected_count = find_best_plan(
         stations=prepared_stations,
-        route_distance_miles=route_distance,
-        current_fuel_gallons=current_fuel,
-        tank_capacity_gallons=tank_capacity,
-        lower_mpg=lower_mpg,
-        average_mpg=average_mpg,
-        destination_reserve_gallons=effective_destination_reserve,
-        target_stop_count=target_stop_count,
-        preference=station_price_preference,
+        route_distance_miles=inputs.route_distance_miles,
+        current_fuel_gallons=inputs.current_fuel_gallons,
+        tank_capacity_gallons=inputs.tank_capacity_gallons,
+        lower_mpg=mpg_estimates["lower_mpg"],
+        average_mpg=mpg_estimates["average_mpg"],
+        destination_reserve_gallons=inputs.destination_reserve_gallons,
+        target_stop_count=inputs.target_stop_count,
+        preference=inputs.station_price_preference,
     )
 
     if selected_plan is None or selected_count is None:
         return build_infeasible_plan_response(
-            target_stop_count=target_stop_count,
+            target_stop_count=inputs.target_stop_count,
             station_count=len(prepared_stations),
-            price_preference=station_price_preference,
+            price_preference=inputs.station_price_preference,
             mpg_estimates=mpg_estimates,
-            route_distance_miles=route_distance,
-            lower_mpg=lower_mpg,
-            average_mpg=average_mpg,
-            destination_reserve_gallons=effective_destination_reserve,
+            route_distance_miles=inputs.route_distance_miles,
+            lower_mpg=mpg_estimates["lower_mpg"],
+            average_mpg=mpg_estimates["average_mpg"],
+            destination_reserve_gallons=inputs.destination_reserve_gallons,
         )
 
-    alternatives = _build_alternatives(
+    alternatives = build_alternatives(
         planned_stops=selected_plan["stops"],
         stations=prepared_stations,
-        route_distance_miles=route_distance,
-        current_fuel_gallons=current_fuel,
-        tank_capacity_gallons=tank_capacity,
-        lower_mpg=lower_mpg,
-        destination_reserve_gallons=effective_destination_reserve,
+        route_distance_miles=inputs.route_distance_miles,
+        current_fuel_gallons=inputs.current_fuel_gallons,
+        tank_capacity_gallons=inputs.tank_capacity_gallons,
+        lower_mpg=mpg_estimates["lower_mpg"],
+        destination_reserve_gallons=inputs.destination_reserve_gallons,
     )
 
     return build_feasible_plan_response(
         selected_plan=selected_plan,
         selected_count=selected_count,
-        target_stop_count=target_stop_count,
+        target_stop_count=inputs.target_stop_count,
         station_count=len(prepared_stations),
-        price_preference=station_price_preference,
+        price_preference=inputs.station_price_preference,
         mpg_estimates=mpg_estimates,
-        destination_reserve_gallons=effective_destination_reserve,
+        destination_reserve_gallons=inputs.destination_reserve_gallons,
         alternatives=alternatives,
     )
