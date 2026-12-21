@@ -293,6 +293,14 @@ class RoutePlannerTests(SimpleTestCase):
             result["fuel_cost_estimates"]["estimated_cost_of_fuel_consumed"],
             39.0,
         )
+        self.assertEqual(
+            result["fuel_cost_estimates"]["estimated_starting_fuel_consumed_gallons"],
+            6.0,
+        )
+        self.assertEqual(
+            result["fuel_cost_estimates"]["estimated_cost_of_starting_fuel_consumed"],
+            19.5,
+        )
         self.assertEqual(result["map_data"]["type"], "FeatureCollection")
         self.assertEqual(
             result["map_data"]["features"][0]["properties"]["feature_type"],
