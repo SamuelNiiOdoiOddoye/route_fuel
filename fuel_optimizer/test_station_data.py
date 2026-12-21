@@ -9,6 +9,11 @@ from fuel_optimizer.models import (
 from fuel_optimizer.services.station_data import (
     get_usable_fuel_stations,
 )
+from fuel_optimizer.services.cache_invalidation import invalidate_station_caches
+from fuel_optimizer.models import (
+    RouteStationPositionCache,
+    StationDatasetCache,
+)
 
 
 class StationDataTests(TestCase):
@@ -181,4 +186,49 @@ class StationDataTests(TestCase):
         self.assertEqual(
             {item["station_id"] for item in results},
             {1010, 1011},
+        )
+
+    def test_explicit_invalidation_refreshes_snapshot_after_bulk_create(self):
+        station = self.create_station(1012)
+        first_candidate = self.create_candidate(station, "node/first")
+        initial_snapshot = get_usable_fuel_stations()
+
+        RouteStationPositionCache.objects.create(
+            route_key="a" * 64,
+            positions={"usable_stations": initial_snapshot, "positioned_stations": []},
+        )
+        StationDatasetCache.objects.get(pk="osm")
+
+        # bulk_create intentionally bypasses post_save signal handlers.
+        FuelStationLocationCandidate.objects.bulk_create(
+            [
+                FuelStationLocationCandidate(
+                    fuel_station=station,
+                    location_provider="openstreetmap",
+                    external_place_id="node/better",
+                    candidate_name=station.name,
+                    latitude=30.3,
+                    longitude=-97.8,
+                    confidence=0.99,
+                    candidate_status=(
+                        FuelStationLocationCandidate.CandidateStatus.REVIEW
+                    ),
+                )
+            ]
+        )
+
+        # The materialized snapshot remains unchanged until invalidated.
+        self.assertEqual(get_usable_fuel_stations(), initial_snapshot)
+
+        invalidate_station_caches()
+
+        self.assertFalse(StationDatasetCache.objects.exists())
+        self.assertFalse(RouteStationPositionCache.objects.exists())
+
+        refreshed = get_usable_fuel_stations()
+        self.assertEqual(len(refreshed), 1)
+        self.assertEqual(refreshed[0]["external_place_id"], "node/better")
+        self.assertNotEqual(
+            refreshed[0]["external_place_id"],
+            first_candidate.external_place_id,
         )
