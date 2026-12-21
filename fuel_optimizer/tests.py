@@ -289,6 +289,21 @@ class RoutePlannerTests(SimpleTestCase):
         )
 
         self.assertEqual(geocode.call_count, 2)
+        self.assertEqual(
+            result["fuel_cost_estimates"]["estimated_cost_of_fuel_consumed"],
+            39.0,
+        )
+        self.assertEqual(result["map_data"]["type"], "FeatureCollection")
+        self.assertEqual(
+            result["map_data"]["features"][0]["properties"]["feature_type"],
+            "route",
+        )
+        self.assertTrue(
+            any(
+                feature["properties"]["feature_type"] == "planned_stop"
+                for feature in result["map_data"]["features"]
+            )
+        )
 
     def test_includes_vehicle_and_fuel_stop_plan_inputs(self):
         """The planner should use the driver's planning inputs."""
