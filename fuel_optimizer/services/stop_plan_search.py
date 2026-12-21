@@ -1,173 +1,556 @@
-"""Search and rank feasible fuel-stop combinations."""
+"""Exact dynamic-programming search for fuel-stop plans.
 
-from itertools import combinations
-from math import comb
+The route is a directed acyclic graph: stations are ordered by their
+projected distance along the route, and an edge exists only when the vehicle
+can safely travel between its endpoints.
+
+The one-cent purchase rounding creates a small arrival-fuel remainder at
+intermediate stations. That remainder is determined by the cumulative route
+distance, starting fuel, and conservative MPG, so it can be calculated for
+each station without retaining the entire preceding path. This makes the
+optimization state Markovian and allows exact dynamic programming.
+"""
+
+from bisect import bisect_right
+from dataclasses import dataclass
 from statistics import median
-from typing import Any, Iterator
+from typing import Any
 
+from fuel_optimizer.services.fuel_calculator import (
+    MINIMUM_FUEL_RESERVE_GALLONS,
+)
 from fuel_optimizer.services.stop_optimizer_utils import (
-    MAX_PLAN_COMBINATIONS,
+    FUEL_COMPARISON_TOLERANCE,
+    StopOptimizationError,
+    round_purchase_up,
 )
 from fuel_optimizer.services.stop_plan_evaluation import _evaluate_plan
 
 
-def _unrank_combination_indices(
-    item_count: int,
-    selection_count: int,
-    rank: int,
-) -> tuple[int, ...]:
-    """Return one lexicographically ranked combination efficiently."""
-    indices = []
-    next_index = 0
+@dataclass(frozen=True)
+class _PlanLabel:
+    """Best objective values and path reaching one station state."""
 
-    for position in range(selection_count):
-        remaining = selection_count - position - 1
-        last_candidate = item_count - remaining - 1
-        combinations_from_start = comb(
-            item_count - next_index,
-            remaining + 1,
+    primary: float
+    secondary: float
+    tertiary: float
+    path: tuple[int, ...]
+    station_ids: tuple[str, ...]
+
+    @property
+    def key(self) -> tuple[Any, ...]:
+        """Return a deterministic lexicographic comparison key."""
+        return (
+            self.primary,
+            self.secondary,
+            self.tertiary,
+            len(self.path),
+            self.station_ids,
         )
 
-        # Binary-search the candidate whose lexicographic block contains rank.
-        low = next_index
-        high = last_candidate
-        while low < high:
-            middle = (low + high) // 2
-            combinations_through_middle = (
-                combinations_from_start
-                - comb(item_count - middle - 1, remaining + 1)
-            )
-            if rank < combinations_through_middle:
-                high = middle
-            else:
-                low = middle + 1
 
-        candidate = low
-        combinations_before_candidate = (
-            combinations_from_start
-            - comb(item_count - candidate, remaining + 1)
-        )
-        rank -= combinations_before_candidate
-        indices.append(candidate)
-        next_index = candidate + 1
+def _normal_arrival_fuel(
+    route_distance_miles: float,
+    current_fuel_gallons: float,
+    lower_mpg: float,
+) -> float:
+    """Calculate fuel on arrival after at least one preceding refuel stop.
 
-    return tuple(indices)
-
-def _iter_bounded_combinations(
-    stations: list[dict[str, Any]],
-    stop_count: int,
-    limit: int = MAX_PLAN_COMBINATIONS,
-) -> Iterator[tuple[dict[str, Any], ...]]:
+    Every intermediate purchase is rounded upward to 0.01 gallons. The
+    resulting surplus is the cumulative fuel remainder modulo 0.01 gallons.
+    It is independent of which earlier stations were selected.
     """
-    Iterate every combination when affordable, otherwise sample across the
-    complete lexicographic combination space.
+    unrefuelled_fuel = (
+        current_fuel_gallons - route_distance_miles / lower_mpg
+    )
+    remainder = (
+        unrefuelled_fuel - MINIMUM_FUEL_RESERVE_GALLONS
+    ) % 0.01
 
-    Sampling evenly across combination ranks avoids the old prefix bias,
-    where a hard limit examined only combinations containing early-route
-    stations. Results remain bounded by the supplied limit.
-    """
-    if limit <= 0:
-        return
+    # Avoid floating-point noise turning an exact cent boundary into a
+    # remainder of almost one cent.
+    if (
+        remainder < FUEL_COMPARISON_TOLERANCE
+        or 0.01 - remainder < FUEL_COMPARISON_TOLERANCE
+    ):
+        remainder = 0.0
 
-    if stop_count == 0:
-        yield ()
-        return
-
-    total_combinations = comb(len(stations), stop_count)
-    if total_combinations <= limit:
-        yield from combinations(stations, stop_count)
-        return
-
-    sample_count = max(1, limit)
-    if sample_count == 1:
-        ranks = [total_combinations // 2]
-    else:
-        ranks = [
-            sample_index * (total_combinations - 1) // (sample_count - 1)
-            for sample_index in range(sample_count)
-        ]
-
-    for rank in ranks:
-        indices = _unrank_combination_indices(
-            len(stations),
-            stop_count,
-            rank,
-        )
-        yield tuple(stations[index] for index in indices)
+    return MINIMUM_FUEL_RESERVE_GALLONS + remainder
 
 
-def _preference_score(
-    plan: dict[str, Any],
+def _purchase_quantity(
+    *,
+    distance_miles: float,
+    arrival_fuel_gallons: float,
+    tank_capacity_gallons: float,
+    lower_mpg: float,
+    required_arrival_reserve: float,
+) -> float | None:
+    """Return the exact evaluator-compatible purchase, or None if unsafe."""
+    if distance_miles <= 0:
+        return None
+
+    required_departure_fuel = (
+        distance_miles / lower_mpg + required_arrival_reserve
+    )
+
+    if (
+        required_departure_fuel
+        > tank_capacity_gallons + FUEL_COMPARISON_TOLERANCE
+    ):
+        return None
+
+    raw_purchase = max(
+        0.0,
+        required_departure_fuel - arrival_fuel_gallons,
+    )
+    if raw_purchase <= FUEL_COMPARISON_TOLERANCE:
+        return None
+
+    purchase_quantity = round_purchase_up(raw_purchase)
+    available_tank_space = tank_capacity_gallons - arrival_fuel_gallons
+
+    if (
+        purchase_quantity
+        > available_tank_space + FUEL_COMPARISON_TOLERANCE
+    ):
+        return None
+
+    return purchase_quantity
+
+
+def _station_score(
+    *,
+    label: _PlanLabel,
+    station: dict[str, Any],
+    purchase_quantity: float,
     preference: str,
     median_price: float,
-) -> float:
-    """Calculate a score for a fuel-safe plan."""
+    next_station_index: int | None,
+) -> _PlanLabel:
+    """Add one station's purchase and preference contribution to a label."""
+    price = float(station["_price"])
+    purchase_cost = purchase_quantity * price
+    detour = float(station["distance_from_route_miles"])
+    price_deviation = abs(price - median_price)
 
     if preference == "cheapest":
-        return plan["estimated_fuel_cost"]
+        contributions = (purchase_cost, detour, price_deviation)
+    elif preference == "expensive":
+        # The public preference intentionally means highest purchase cost.
+        contributions = (-purchase_cost, detour, price_deviation)
+    elif preference == "moderate":
+        contributions = (price_deviation, purchase_cost, detour)
+    else:
+        contributions = (detour, purchase_cost, price_deviation)
 
-    if preference == "expensive":
-        return -plan["estimated_fuel_cost"]
+    path = label.path
+    station_ids = label.station_ids
+    if next_station_index is not None:
+        path += (next_station_index,)
+        station_ids += (str(next_station_index),)
 
-    if preference == "moderate":
-        return sum(
-            abs(stop["retail_price"] - median_price)
-            for stop in plan["stops"]
+    return _PlanLabel(
+        primary=label.primary + contributions[0],
+        secondary=label.secondary + contributions[1],
+        tertiary=label.tertiary + contributions[2],
+        path=path,
+        station_ids=station_ids,
+    )
+
+
+def _station_id_key(station: dict[str, Any]) -> str:
+    """Return a stable representation for deterministic tie-breaking."""
+    return str(station.get("station_id"))
+
+
+def _initial_labels(
+    *,
+    stations: list[dict[str, Any]],
+    route_distances: list[float],
+    current_fuel_gallons: float,
+    lower_mpg: float,
+) -> tuple[list[float | None], list[_PlanLabel | None]]:
+    """Build first-stop arrival fuel and labels reachable from the origin."""
+    first_arrivals: list[float | None] = [None] * len(stations)
+    first_labels: list[_PlanLabel | None] = [None] * len(stations)
+
+    for index, station in enumerate(stations):
+        distance = route_distances[index]
+        if distance <= 0:
+            continue
+
+        arrival_fuel = current_fuel_gallons - distance / lower_mpg
+        if (
+            arrival_fuel + FUEL_COMPARISON_TOLERANCE
+            < MINIMUM_FUEL_RESERVE_GALLONS
+        ):
+            continue
+
+        first_arrivals[index] = arrival_fuel
+        first_labels[index] = _PlanLabel(
+            primary=0.0,
+            secondary=0.0,
+            tertiary=0.0,
+            path=(index,),
+            station_ids=(_station_id_key(station),),
         )
 
-    return plan["total_detour_miles"]
+    return first_arrivals, first_labels
 
 
-def _find_plans(
+def _next_station_limit(
+    *,
+    index: int,
+    route_distances: list[float],
+    tank_capacity_gallons: float,
+    lower_mpg: float,
+) -> int:
+    """Return the last later station within the hard intermediate-leg range."""
+    maximum_leg_distance = max(
+        0.0,
+        (tank_capacity_gallons - MINIMUM_FUEL_RESERVE_GALLONS)
+        * lower_mpg,
+    )
+    maximum_distance = (
+        route_distances[index]
+        + maximum_leg_distance
+        + FUEL_COMPARISON_TOLERANCE
+    )
+    return bisect_right(
+        route_distances,
+        maximum_distance,
+        lo=index + 1,
+    )
+
+
+def _feasible_stop_counts(
+    *,
     stations: list[dict[str, Any]],
-    stop_count: int,
     route_distance_miles: float,
     current_fuel_gallons: float,
     tank_capacity_gallons: float,
     lower_mpg: float,
-    average_mpg: float,
+    destination_reserve_gallons: float,
+) -> int:
+    """Return a bitset containing every feasible stop count.
+
+    Bit n is set exactly when a safe route exists using n station stops.
+    This pass is used only when the caller supplied a target count, allowing
+    the nearest feasible count to be found without repeatedly solving every
+    possible count.
+    """
+    route_distances = [
+        station["route_distance_miles"] for station in stations
+    ]
+    first_arrivals, first_labels = _initial_labels(
+        stations=stations,
+        route_distances=route_distances,
+        current_fuel_gallons=current_fuel_gallons,
+        lower_mpg=lower_mpg,
+    )
+    normal_arrivals = [
+        _normal_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
+        for distance in route_distances
+    ]
+
+    feasible_counts = 0
+    direct_arrival = (
+        current_fuel_gallons - route_distance_miles / lower_mpg
+    )
+    if (
+        direct_arrival + FUEL_COMPARISON_TOLERANCE
+        >= destination_reserve_gallons
+    ):
+        feasible_counts |= 1
+
+    normal_counts = [0] * len(stations)
+
+    for index, station in enumerate(stations):
+        first_arrival = first_arrivals[index]
+        if first_arrival is not None and first_labels[index] is not None:
+            final_quantity = _purchase_quantity(
+                distance_miles=route_distance_miles - route_distances[index],
+                arrival_fuel_gallons=first_arrival,
+                tank_capacity_gallons=tank_capacity_gallons,
+                lower_mpg=lower_mpg,
+                required_arrival_reserve=destination_reserve_gallons,
+            )
+            if final_quantity is not None:
+                feasible_counts |= 1 << 1
+
+            end_index = _next_station_limit(
+                index=index,
+                route_distances=route_distances,
+                tank_capacity_gallons=tank_capacity_gallons,
+                lower_mpg=lower_mpg,
+            )
+            for next_index in range(index + 1, end_index):
+                quantity = _purchase_quantity(
+                    distance_miles=(
+                        route_distances[next_index] - route_distances[index]
+                    ),
+                    arrival_fuel_gallons=first_arrival,
+                    tank_capacity_gallons=tank_capacity_gallons,
+                    lower_mpg=lower_mpg,
+                    required_arrival_reserve=MINIMUM_FUEL_RESERVE_GALLONS,
+                )
+                if quantity is not None:
+                    normal_counts[next_index] |= 1 << 2
+
+        reachable_counts = normal_counts[index]
+        if not reachable_counts:
+            continue
+
+        final_quantity = _purchase_quantity(
+            distance_miles=route_distance_miles - route_distances[index],
+            arrival_fuel_gallons=normal_arrivals[index],
+            tank_capacity_gallons=tank_capacity_gallons,
+            lower_mpg=lower_mpg,
+            required_arrival_reserve=destination_reserve_gallons,
+        )
+        if final_quantity is not None:
+            feasible_counts |= reachable_counts
+
+        end_index = _next_station_limit(
+            index=index,
+            route_distances=route_distances,
+            tank_capacity_gallons=tank_capacity_gallons,
+            lower_mpg=lower_mpg,
+        )
+        for next_index in range(index + 1, end_index):
+            quantity = _purchase_quantity(
+                distance_miles=(
+                    route_distances[next_index] - route_distances[index]
+                ),
+                arrival_fuel_gallons=normal_arrivals[index],
+                tank_capacity_gallons=tank_capacity_gallons,
+                lower_mpg=lower_mpg,
+                required_arrival_reserve=MINIMUM_FUEL_RESERVE_GALLONS,
+            )
+            if quantity is not None:
+                normal_counts[next_index] |= reachable_counts << 1
+
+    return feasible_counts
+
+
+def _find_best_exact_count(
+    *,
+    stations: list[dict[str, Any]],
+    route_distance_miles: float,
+    current_fuel_gallons: float,
+    tank_capacity_gallons: float,
+    lower_mpg: float,
+    destination_reserve_gallons: float,
+    stop_count: int,
+    preference: str,
+    median_price: float,
+) -> _PlanLabel | None:
+    """Find the best feasible path with exactly stop_count station stops."""
+    if stop_count <= 0:
+        return None
+
+    route_distances = [
+        station["route_distance_miles"] for station in stations
+    ]
+    first_arrivals, first_labels = _initial_labels(
+        stations=stations,
+        route_distances=route_distances,
+        current_fuel_gallons=current_fuel_gallons,
+        lower_mpg=lower_mpg,
+    )
+    normal_arrivals = [
+        _normal_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
+        for distance in route_distances
+    ]
+
+    # Layer c contains the best label for reaching each station after c stops.
+    layers: list[dict[int, _PlanLabel]] = [
+        {} for _ in range(stop_count + 1)
+    ]
+    for index, label in enumerate(first_labels):
+        if label is not None:
+            layers[1][index] = label
+
+    best_terminal: _PlanLabel | None = None
+
+    for count in range(1, stop_count + 1):
+        for index, label in sorted(layers[count].items()):
+            station = stations[index]
+            arrival_fuel = (
+                first_arrivals[index]
+                if count == 1
+                else normal_arrivals[index]
+            )
+            if arrival_fuel is None:
+                continue
+
+            if count == stop_count:
+                purchase = _purchase_quantity(
+                    distance_miles=(
+                        route_distance_miles - route_distances[index]
+                    ),
+                    arrival_fuel_gallons=arrival_fuel,
+                    tank_capacity_gallons=tank_capacity_gallons,
+                    lower_mpg=lower_mpg,
+                    required_arrival_reserve=destination_reserve_gallons,
+                )
+                if purchase is not None:
+                    candidate = _station_score(
+                        label=label,
+                        station=station,
+                        purchase_quantity=purchase,
+                        preference=preference,
+                        median_price=median_price,
+                        next_station_index=None,
+                    )
+                    if (
+                        best_terminal is None
+                        or candidate.key < best_terminal.key
+                    ):
+                        best_terminal = candidate
+                continue
+
+            end_index = _next_station_limit(
+                index=index,
+                route_distances=route_distances,
+                tank_capacity_gallons=tank_capacity_gallons,
+                lower_mpg=lower_mpg,
+            )
+            for next_index in range(index + 1, end_index):
+                purchase = _purchase_quantity(
+                    distance_miles=(
+                        route_distances[next_index] - route_distances[index]
+                    ),
+                    arrival_fuel_gallons=arrival_fuel,
+                    tank_capacity_gallons=tank_capacity_gallons,
+                    lower_mpg=lower_mpg,
+                    required_arrival_reserve=MINIMUM_FUEL_RESERVE_GALLONS,
+                )
+                if purchase is None:
+                    continue
+
+                candidate = _station_score(
+                    label=label,
+                    station=station,
+                    purchase_quantity=purchase,
+                    preference=preference,
+                    median_price=median_price,
+                    next_station_index=next_index,
+                )
+                existing = layers[count + 1].get(next_index)
+                if existing is None or candidate.key < existing.key:
+                    layers[count + 1][next_index] = candidate
+
+    return best_terminal
+
+
+def _find_best_unconstrained(
+    *,
+    stations: list[dict[str, Any]],
+    route_distance_miles: float,
+    current_fuel_gallons: float,
+    tank_capacity_gallons: float,
+    lower_mpg: float,
     destination_reserve_gallons: float,
     preference: str,
     median_price: float,
-) -> list[dict[str, Any]]:
-    """Find the preferred feasible plan for the requested stop count."""
+    direct_plan: dict[str, Any] | None,
+) -> _PlanLabel | None:
+    """Find the globally best path when no stop count was requested."""
+    route_distances = [
+        station["route_distance_miles"] for station in stations
+    ]
+    first_arrivals, first_labels = _initial_labels(
+        stations=stations,
+        route_distances=route_distances,
+        current_fuel_gallons=current_fuel_gallons,
+        lower_mpg=lower_mpg,
+    )
+    normal_arrivals = [
+        _normal_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
+        for distance in route_distances
+    ]
 
-    if stop_count > len(stations):
-        return []
+    # The first-stop state has a different arrival fuel from later stops.
+    # After the first refuel, arrival fuel at each station is path-independent.
+    normal_labels: list[_PlanLabel | None] = [None] * len(stations)
+    best_terminal: _PlanLabel | None = None
 
-    best_plan = None
+    if direct_plan is not None:
+        best_terminal = _PlanLabel(
+            primary=0.0,
+            secondary=0.0,
+            tertiary=0.0,
+            path=(),
+            station_ids=(),
+        )
 
-    for selected_stations in _iter_bounded_combinations(
-        stations,
-        stop_count,
-    ):
-        plan = _evaluate_plan(
-            selected_stations=selected_stations,
-            route_distance_miles=route_distance_miles,
-            current_fuel_gallons=current_fuel_gallons,
+    for index, station in enumerate(stations):
+        states = (
+            (first_labels[index], first_arrivals[index]),
+            (normal_labels[index], normal_arrivals[index]),
+        )
+
+        end_index = _next_station_limit(
+            index=index,
+            route_distances=route_distances,
             tank_capacity_gallons=tank_capacity_gallons,
             lower_mpg=lower_mpg,
-            average_mpg=average_mpg,
-            destination_reserve_gallons=destination_reserve_gallons,
         )
 
-        if plan is None:
-            continue
+        for label, arrival_fuel in states:
+            if label is None or arrival_fuel is None:
+                continue
 
-        plan["preference_score"] = _preference_score(
-            plan,
-            preference,
-            median_price,
-        )
+            final_purchase = _purchase_quantity(
+                distance_miles=route_distance_miles - route_distances[index],
+                arrival_fuel_gallons=arrival_fuel,
+                tank_capacity_gallons=tank_capacity_gallons,
+                lower_mpg=lower_mpg,
+                required_arrival_reserve=destination_reserve_gallons,
+            )
+            if final_purchase is not None:
+                candidate = _station_score(
+                    label=label,
+                    station=station,
+                    purchase_quantity=final_purchase,
+                    preference=preference,
+                    median_price=median_price,
+                    next_station_index=None,
+                )
+                if (
+                    best_terminal is None
+                    or candidate.key < best_terminal.key
+                ):
+                    best_terminal = candidate
 
-        # Retain only the current winner to keep memory use predictable.
-        if (
-            best_plan is None
-            or plan["preference_score"] < best_plan["preference_score"]
-        ):
-            best_plan = plan
+            for next_index in range(index + 1, end_index):
+                purchase = _purchase_quantity(
+                    distance_miles=(
+                        route_distances[next_index] - route_distances[index]
+                    ),
+                    arrival_fuel_gallons=arrival_fuel,
+                    tank_capacity_gallons=tank_capacity_gallons,
+                    lower_mpg=lower_mpg,
+                    required_arrival_reserve=MINIMUM_FUEL_RESERVE_GALLONS,
+                )
+                if purchase is None:
+                    continue
 
-    return [best_plan] if best_plan is not None else []
+                candidate = _station_score(
+                    label=label,
+                    station=station,
+                    purchase_quantity=purchase,
+                    preference=preference,
+                    median_price=median_price,
+                    next_station_index=next_index,
+                )
+                existing = normal_labels[next_index]
+                if existing is None or candidate.key < existing.key:
+                    normal_labels[next_index] = candidate
+
+    return best_terminal
 
 
 def find_best_plan(
@@ -182,47 +565,106 @@ def find_best_plan(
     target_stop_count: int | None,
     preference: str,
 ) -> tuple[dict[str, Any] | None, int | None]:
-    """Find the preferred feasible plan under the requested count policy."""
+    """Return the mathematically optimal feasible stop plan.
+
+    The search is exact over the supplied, route-positioned station set.
+    With no target count, a DAG dynamic program runs in O(E), where E is the
+    number of fuel-reachable station-to-station transitions. With a target,
+    a bitset reachability pass identifies the nearest feasible stop count,
+    followed by an exact O(K*E) dynamic program for that count.
+    """
     median_price = (
-        median(station["_price"] for station in stations)
+        median(float(station["_price"]) for station in stations)
         if stations
         else 0.0
     )
-    maximum_count = min(len(stations), 8)
+
+    direct_plan = _evaluate_plan(
+        selected_stations=(),
+        route_distance_miles=route_distance_miles,
+        current_fuel_gallons=current_fuel_gallons,
+        tank_capacity_gallons=tank_capacity_gallons,
+        lower_mpg=lower_mpg,
+        average_mpg=average_mpg,
+        destination_reserve_gallons=destination_reserve_gallons,
+    )
 
     if target_stop_count is None:
-        counts_to_check = range(maximum_count + 1)
-    else:
-        counts_to_check = sorted(
-            range(maximum_count + 1),
-            key=lambda count: (abs(count - target_stop_count), count),
-        )
-
-    candidates = []
-    for count in counts_to_check:
-        plans = _find_plans(
+        best_label = _find_best_unconstrained(
             stations=stations,
-            stop_count=count,
             route_distance_miles=route_distance_miles,
             current_fuel_gallons=current_fuel_gallons,
             tank_capacity_gallons=tank_capacity_gallons,
             lower_mpg=lower_mpg,
-            average_mpg=average_mpg,
             destination_reserve_gallons=destination_reserve_gallons,
             preference=preference,
             median_price=median_price,
+            direct_plan=direct_plan,
         )
-        if not plans:
-            continue
+        if best_label is None:
+            return None, None
+        selected_count = len(best_label.path)
+        selected_stations = tuple(
+            stations[index] for index in best_label.path
+        )
+    else:
+        feasible_counts = _feasible_stop_counts(
+            stations=stations,
+            route_distance_miles=route_distance_miles,
+            current_fuel_gallons=current_fuel_gallons,
+            tank_capacity_gallons=tank_capacity_gallons,
+            lower_mpg=lower_mpg,
+            destination_reserve_gallons=destination_reserve_gallons,
+        )
+        available_counts = [
+            count
+            for count in range(len(stations) + 1)
+            if feasible_counts & (1 << count)
+        ]
+        if not available_counts:
+            return None, None
 
-        # A supplied target is honored as soon as its nearest feasible
-        # stop count is found. Automatic mode compares each feasible count.
-        if target_stop_count is not None:
-            return plans[0], count
-        candidates.append(plans[0])
+        selected_count = min(
+            available_counts,
+            key=lambda count: (
+                abs(count - target_stop_count),
+                count,
+            ),
+        )
+        if selected_count == 0:
+            return direct_plan, 0
 
-    if not candidates:
-        return None, None
+        best_label = _find_best_exact_count(
+            stations=stations,
+            route_distance_miles=route_distance_miles,
+            current_fuel_gallons=current_fuel_gallons,
+            tank_capacity_gallons=tank_capacity_gallons,
+            lower_mpg=lower_mpg,
+            destination_reserve_gallons=destination_reserve_gallons,
+            stop_count=selected_count,
+            preference=preference,
+            median_price=median_price,
+        )
+        if best_label is None:
+            raise StopOptimizationError(
+                "Exact stop-count reachability and optimization disagreed."
+            )
+        selected_stations = tuple(
+            stations[index] for index in best_label.path
+        )
 
-    best_plan = min(candidates, key=lambda plan: plan["preference_score"])
-    return best_plan, best_plan["stop_count"]
+    plan = _evaluate_plan(
+        selected_stations=selected_stations,
+        route_distance_miles=route_distance_miles,
+        current_fuel_gallons=current_fuel_gallons,
+        tank_capacity_gallons=tank_capacity_gallons,
+        lower_mpg=lower_mpg,
+        average_mpg=average_mpg,
+        destination_reserve_gallons=destination_reserve_gallons,
+    )
+    if plan is None:
+        raise StopOptimizationError(
+            "The exact optimizer produced a plan that failed safety validation."
+        )
+
+    return plan, selected_count
