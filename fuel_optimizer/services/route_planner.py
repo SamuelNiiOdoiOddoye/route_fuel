@@ -164,7 +164,63 @@ def plan_route(
             else None
         )
 
-        # 8. Assemble the response.
+        # 8. Build a GeoJSON FeatureCollection for straightforward map rendering.
+        map_features = [
+            {
+                "type": "Feature",
+                "properties": {"feature_type": "route"},
+                "geometry": route["geometry"],
+            }
+        ]
+
+        for stop in fuel_stop_plan.get("planned_stops", []):
+            latitude = stop.get("latitude")
+            longitude = stop.get("longitude")
+            if latitude is None or longitude is None:
+                continue
+            map_features.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "feature_type": "planned_stop",
+                        "station_id": stop.get("station_id"),
+                        "name": stop.get("name"),
+                        "retail_price": stop.get("retail_price"),
+                        "route_distance_miles": stop.get("route_distance_miles"),
+                    },
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [longitude, latitude],
+                    },
+                }
+            )
+
+        for alternative_group in fuel_stop_plan.get("alternatives", []):
+            for alternative in alternative_group.get("alternatives", []):
+                latitude = alternative.get("latitude")
+                longitude = alternative.get("longitude")
+                if latitude is None or longitude is None:
+                    continue
+                map_features.append(
+                    {
+                        "type": "Feature",
+                        "properties": {
+                            "feature_type": "alternative_stop",
+                            "station_id": alternative.get("station_id"),
+                            "name": alternative.get("name"),
+                            "retail_price": alternative.get("retail_price"),
+                            "replaces_station_id": alternative_group.get(
+                                "planned_station_id"
+                            ),
+                        },
+                        "geometry": {
+                            "type": "Point",
+                            "coordinates": [longitude, latitude],
+                        },
+                    }
+                )
+
+        # 9. Assemble the response.
         return {
             "origin": {
                 "input": origin,
@@ -187,6 +243,15 @@ def plan_route(
                 "duration_seconds": route["time_seconds"],
                 "geometry": route["geometry"],
                 "polyline6": route.get("polyline6"),
+            },
+            "map_data": {
+                "type": "FeatureCollection",
+                "features": map_features,
+                "note": (
+                    "Station markers are included only when the underlying "
+                    "OSM candidate has coordinates. Some station locations "
+                    "are provisional and unverified."
+                ),
             },
             "fuel_estimates": {
                 **mpg_estimates,
