@@ -9,7 +9,10 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from fuel_optimizer.models import FuelStation
-from fuel_optimizer.services.cache_invalidation import invalidate_station_caches
+from fuel_optimizer.services.cache_invalidation import (
+    invalidate_station_caches,
+    suspend_station_cache_invalidation,
+)
 
 
 US_STATES = {
@@ -77,9 +80,11 @@ class Command(BaseCommand):
         # Explicit invalidation is still required because the replacement
         # uses bulk_create(), which does not emit post_save signals.
         with transaction.atomic():
-            FuelStation.objects.all().delete()
-            FuelStation.objects.bulk_create(objects, batch_size=500)
+            with suspend_station_cache_invalidation():
+                FuelStation.objects.all().delete()
+                FuelStation.objects.bulk_create(objects, batch_size=500)
 
+        # Clear the derived snapshots once, not once per deleted station.
         invalidate_station_caches()
 
         self.stdout.write(
