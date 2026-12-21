@@ -1,10 +1,9 @@
-"""Orchestrate route retrieval, station positioning, and fuel-stop planning.
 
-This module coordinates focused services. It does not implement GeoJSON
-serialization, fuel-cost estimation, geocoding, or station-selection rules.
-"""
+"""Orchestrate route retrieval, station positioning, and fuel-stop planning."""
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
+from time import perf_counter
 from typing import Any
 
 from fuel_optimizer.services.fuel_calculator import (
@@ -28,8 +27,22 @@ from fuel_optimizer.services.stop_optimizer import optimize_fuel_stops
 from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
 
 
+logger = logging.getLogger(__name__)
+
+
 class RoutePlanningError(Exception):
     """Raised when a route plan cannot be generated."""
+
+
+def _log_timing(stage: str, started_at: float, **details: Any) -> None:
+    """Log the duration of one route-planning stage."""
+    elapsed = perf_counter() - started_at
+    logger.info(
+        "ROUTE PERFORMANCE | %s | %.3f seconds | %s",
+        stage,
+        elapsed,
+        details,
+    )
 
 
 def _geocode_endpoints(
@@ -58,18 +71,6 @@ def _calculate_route_fuel(
         mpg_estimates["lower_mpg"],
     )
     return mpg_estimates, expected_fuel, conservative_fuel
-
-
-def _position_station_candidates(
-    route_geometry: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load priced stations and project eligible coordinates onto the route."""
-    usable_stations = get_usable_fuel_stations()
-    positioned_stations = project_stations_to_route(
-        stations=usable_stations,
-        route_geometry=route_geometry,
-    )
-    return usable_stations, positioned_stations
 
 
 def _create_fuel_stop_plan(
@@ -106,34 +107,65 @@ def plan_route(
     target_stop_count: int | None,
     station_price_preference: str,
 ) -> dict[str, Any]:
-    """Generate a route preview and its fuel-stop recommendation.
+    """Generate a route preview and its fuel-stop recommendation."""
+    request_started = perf_counter()
 
-    Expected consumption uses average MPG; reachability is checked using
-    conservative lower-bound MPG. Fuel prices come only from the assessment
-    dataset, while station coordinates come from OpenStreetMap candidates.
-    """
     try:
+        stage_started = perf_counter()
         origin_location, destination_location = _geocode_endpoints(
             origin,
             destination,
         )
+        _log_timing("geocoding", stage_started)
 
+        stage_started = perf_counter()
         route = get_driving_route(
             start_latitude=origin_location["latitude"],
             start_longitude=origin_location["longitude"],
             end_latitude=destination_location["latitude"],
             end_longitude=destination_location["longitude"],
         )
+        _log_timing(
+            "driving_route",
+            stage_started,
+            geometry_type=route["geometry"].get("type"),
+            route_coordinates=sum(
+                len(segment)
+                for segment in (
+                    [route["geometry"]["coordinates"]]
+                    if route["geometry"].get("type") == "LineString"
+                    else route["geometry"]["coordinates"]
+                )
+            ),
+        )
+
         distance_miles = meters_to_miles(route["distance_meters"])
 
         mpg_estimates, expected_fuel, conservative_fuel = (
             _calculate_route_fuel(distance_miles, fuel_economy_mpg)
         )
 
-        usable_stations, positioned_stations = _position_station_candidates(
-            route["geometry"]
+        stage_started = perf_counter()
+        usable_stations = get_usable_fuel_stations()
+        _log_timing(
+            "load_stations",
+            stage_started,
+            usable_station_count=len(usable_stations),
         )
 
+        stage_started = perf_counter()
+        positioned_stations = project_stations_to_route(
+            stations=usable_stations,
+            route_geometry=route["geometry"],
+        )
+        _log_timing(
+            "project_stations",
+            stage_started,
+            input_station_count=len(usable_stations),
+            positioned_station_count=len(positioned_stations),
+        )
+
+        stage_started = perf_counter()
         fuel_stop_plan = _create_fuel_stop_plan(
             stations=positioned_stations,
             distance_miles=distance_miles,
@@ -144,8 +176,15 @@ def plan_route(
             target_stop_count=target_stop_count,
             station_price_preference=station_price_preference,
         )
+        _log_timing(
+            "fuel_stop_optimization",
+            stage_started,
+            positioned_station_count=len(positioned_stations),
+            planned_stop_count=len(fuel_stop_plan.get("planned_stops", [])),
+        )
 
-        return build_route_response(
+        stage_started = perf_counter()
+        response = build_route_response(
             origin=origin,
             destination=destination,
             origin_location=origin_location,
@@ -160,6 +199,10 @@ def plan_route(
             usable_stations=usable_stations,
             fuel_stop_plan=fuel_stop_plan,
         )
+        _log_timing("build_response", stage_started)
+
+        _log_timing("TOTAL_ROUTE_PLANNING", request_started)
+        return response
 
     except (
         FuelCalculationError,
@@ -168,4 +211,5 @@ def plan_route(
         RouteGeometryError,
         StopOptimizationError,
     ) as exc:
+        _log_timing("FAILED_ROUTE_PLANNING", request_started)
         raise RoutePlanningError(str(exc)) from exc
