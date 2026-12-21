@@ -1,4 +1,4 @@
-﻿"""Regression tests for fuel-stop optimization edge cases."""
+"""Regression tests for fuel-stop optimization edge cases."""
 
 from django.test import SimpleTestCase
 
@@ -69,7 +69,7 @@ class FuelStopPrecisionRegressionTests(SimpleTestCase):
         )
 
     def test_cheapest_feasible_station_is_selected(self):
-        """The cheaper QuikTrip must rank ahead of Exxon."""
+        """The cheapest feasible station wins without retaining every plan."""
 
         prepared = _prepare_stations(
             [self.exxon, self.quiktrip],
@@ -89,9 +89,6 @@ class FuelStopPrecisionRegressionTests(SimpleTestCase):
             median_price=2.884,
         )
 
-        self.assertGreaterEqual(len(plans), 2)
+        # The search deliberately retains only the winning feasible plan.
+        self.assertEqual(len(plans), 1)
         self.assertEqual(plans[0]["stops"][0]["station_id"], 72652)
-        self.assertLess(
-            plans[0]["estimated_fuel_cost"],
-            plans[1]["estimated_fuel_cost"],
-        )
