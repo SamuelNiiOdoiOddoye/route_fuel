@@ -1,47 +1,110 @@
 # Route Fuel Optimizer
 
-A Django REST Framework API for planning fuel-efficient road journeys across the United States.
+A Django REST Framework API that plans driving routes and recommends fuel stops using vehicle range constraints, route geometry, and the fuel prices supplied with the assessment dataset.
 
-The API calculates fuel requirements, evaluates assessment-priced fuel stations with OpenStreetMap candidate coordinates, and recommends fuel stops while prioritizing safe reachability and cost.
+The application keeps **price data** and **location data** separate:
 
-## Technology Stack
+- Fuel prices come from `fuel-prices-for-be-assessment.csv`.
+- Fuel-station coordinates come from OpenStreetMap (OSM) candidate matches.
+- Origin/destination geocoding and driving-route geometry come from Geoapify.
 
-- Python 3.13
-- Django 6.1 and Django REST Framework
-- SQLite
-- Geoapify Geocoding and Routing APIs
-- OpenStreetMap station-location data
-- Shapely and PyShp for geospatial processing
+OSM and Geoapify data do not replace or invent assessment fuel prices.
+
+## Contents
+
+- [Features](#features)
+- [Technology](#technology)
+- [How planning works](#how-planning-works)
+- [Data sources and location confidence](#data-sources-and-location-confidence)
+- [Getting started](#getting-started)
+- [Preparing station data](#preparing-station-data)
+- [API reference](#api-reference)
+- [Response overview](#response-overview)
+- [Project structure](#project-structure)
+- [Caching and performance](#caching-and-performance)
+- [Tests](#tests)
+- [Limitations and operational notes](#limitations-and-operational-notes)
 
 ## Features
 
-- Geocodes journey origins and destinations concurrently.
-- Retrieves driving routes and returns route geometry as GeoJSON.
-- Defaults to 10 MPG and a 500-mile full-tank range (50 gallons at 10 MPG); vehicle values can be overridden.
-- Automatically compares feasible stop counts and selects the lowest-cost plan when no stop count is supplied.
-- Supports an explicit target stop count.
-- Supports cheapest, moderate, expensive, and no-preference station-price selection.
-- Provides alternative stations for planned stops, including coordinates for map markers.
-- Returns GeoJSON route, planned-stop, and backup-stop features for map rendering.
-- Separates the estimated value of all fuel consumed from the cost of additional fuel purchased at planned stops.
-- Uses conservative MPG for fuel safety and enforces at least one gallon of reserve.
+- Accepts US journey origins and destinations.
+- Geocodes both endpoints concurrently and retrieves a driving route.
+- Returns route geometry and map-ready GeoJSON features.
+- Uses a default fuel economy of 10 US MPG and a default full-tank range assumption of 500 miles. If tank capacity is omitted, it is derived as `500 / fuel_economy_mpg` gallons.
+- Supports explicit tank capacity, starting fuel, destination reserve, target stop count, and station-price preference.
+- Evaluates stop sequences using conservative fuel economy for safety.
+- Enforces a minimum one-US-gallon reserve at intermediate stops and at the destination.
+- Provides alternative stations for planned stops when safe replacements are available.
+- Caches successful geocoding, route, station-dataset, and route-positioning results.
 
-## Data Sources and Provenance
+## Technology
 
-| Information | Source | Purpose |
+| Component | Technology |
+| --- | --- |
+| Language | Python 3.13 |
+| Web framework | Django 6.1.4 |
+| API | Django REST Framework 3.18.3 |
+| Database | SQLite by default |
+| Geocoding and routing | Geoapify |
+| Station-location candidates | OpenStreetMap |
+| OSM extraction | PyOsmium |
+| Geospatial processing | Shapely and PyShp |
+| Tabular processing | pandas / CSV utilities |
+
+Dependencies are pinned in `requirements.txt`.
+
+## How planning works
+
+At a high level, a request passes through these stages:
+
+1. **Validate inputs.** The serializer checks required addresses, MPG, tank capacity, starting fuel, reserve, stop count, and price preference. Missing vehicle values receive documented defaults.
+2. **Resolve addresses.** Geoapify geocodes the origin and destination concurrently. Only US results are requested.
+3. **Get the driving route.** Geoapify returns route geometry, distance, and duration.
+4. **Load priced station candidates.** The application combines each assessment station's CSV price and identity with an eligible OSM candidate location.
+5. **Position stations along the route.** Candidate coordinates are projected onto route geometry. Stations outside the route corridor are excluded.
+6. **Search for feasible stop plans.** The optimizer checks fuel reachability using the lower MPG estimate, then ranks feasible plans according to the requested preference.
+7. **Build the response.** Route details, fuel estimates, planned stops, alternatives, provenance, and map features are returned.
+
+### Fuel-economy safety margin
+
+The default MPG variation is 5% around the driver's reported MPG. For a reported 25 MPG:
+
+- Lower estimate: 23.75 MPG
+- Average estimate: 25 MPG
+- Upper estimate: 26.25 MPG
+
+Expected consumption uses average MPG. Reachability and reserve checks use lower MPG, which is the conservative assumption.
+
+### Stop-count and price preferences
+
+- If `target_stop_count` is supplied, the optimizer tries that count first. If it is infeasible, it checks the nearest feasible count, preferring the lower count when two counts are equally close.
+- If `target_stop_count` is omitted or `null`, the optimizer compares feasible counts and selects the best-ranked plan found.
+- The search checks at most eight stops and samples at most 50,000 combinations for each stop count. When the full combination space is larger, the result is the best plan found in the bounded sample, not a mathematical guarantee of the global optimum.
+- `cheapest` ranks by estimated stop-purchase cost; `moderate` prefers station prices near the median of positioned candidates; `expensive` prefers higher-priced stations; `no_preference` ranks by detour distance.
+- Fuel safety is a hard constraint and takes priority over price preference.
+
+The optimizer rounds recommended purchases upward to hundredths of a gallon so rounding does not undercut the calculated reserve.
+
+## Data sources and location confidence
+
+| Data | Source | Used for |
 | --- | --- | --- |
-| Fuel prices | Original assessment CSV dataset | Source of truth for station prices |
-| Station coordinates | OpenStreetMap candidates | Geographic positioning of assessment stations |
-| Route geometry and distance | Geoapify Routing API | Driving route generation |
-| Address coordinates | Geoapify Geocoding API | Origin and destination geocoding |
+| Station identity and retail price | Assessment CSV | Station identity and price |
+| Candidate station coordinates | OpenStreetMap | Mapping and route proximity |
+| Origin and destination coordinates | Geoapify Geocoding API | Route endpoints |
+| Driving route and distance | Geoapify Routing API | Route geometry and fuel-distance calculations |
 
-Fuel prices are never invented or replaced using Geoapify or OpenStreetMap data. Geoapify Places is not called during route planning because its results are not matched to the assessment prices and are not used by the optimizer.
+### Important distinction: candidate versus verified location
 
-### Station Location Matching
+An OSM candidate with status `review` is eligible for route planning, but it is **not independently verified**. An accepted candidate is treated as verified by the application. Confidence scores are heuristic matching scores, not probabilities and not proof that two records refer to the same physical station.
 
-OpenStreetMap candidates are associated with assessment fuel-station records using matching heuristics. Candidates awaiting review can be used, so station locations may be provisional rather than independently verified. Confidence scores are heuristic indicators, not statistical probabilities or proof of station identity. Rejected candidates and ambiguous duplicate OSM assignments are excluded.
+The station-data loader excludes OSM features linked to multiple assessment stations and selects at most one eligible candidate per assessment station. It prefers accepted candidates over review candidates, then higher confidence.
 
-## Getting Started
+The API can therefore return useful station recommendations while some displayed coordinates remain provisional. Check the station provenance and verification fields in the response before treating a location as confirmed.
+
+## Getting started
+
+These instructions assume Windows PowerShell. The API itself does not require port 9000; Django's default development port is 8000, and any available port can be selected with `runserver`.
 
 ### 1. Clone the repository
 
@@ -50,12 +113,14 @@ git clone https://github.com/SamuelNiiOdoiOddoye/route_fuel.git
 cd route_fuel
 ```
 
-### 2. Create a virtual environment
+### 2. Create and activate a virtual environment
 
 ```powershell
 py -3.13 -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
+
+If PowerShell blocks activation, use the Python executable inside the environment directly or follow your machine's approved PowerShell execution-policy guidance.
 
 ### 3. Install dependencies
 
@@ -66,44 +131,72 @@ pip install -r requirements.txt
 
 ### 4. Configure environment variables
 
-Create a .env file in the project root:
+Copy `.env.example` to `.env` and add your own values:
 
 ```env
-DJANGO_SECRET_KEY=your_secure_secret_key
-GEOAPIFY_API_KEY=your_geoapify_api_key
+DJANGO_SECRET_KEY=replace-with-a-long-random-secret
+GEOAPIFY_API_KEY=your-geoapify-api-key
 ```
 
-A Geoapify API key is required for geocoding and routing. Never commit your .env file or expose API keys publicly.
+`DJANGO_SECRET_KEY` is required when Django starts. A valid Geoapify key is required for live geocoding and route requests. Keep `.env` private and never commit real credentials.
 
-### 5. Initialize the database
+### 5. Create the database tables
 
 ```powershell
 python manage.py migrate
 ```
 
-### 6. Prepare station data
+### 6. Import the assessment fuel-price data
 
-The original assessment fuel-price CSV (fuel-prices-for-be-assessment.csv) is included in the repository. Large OpenStreetMap extracts and the prepared station-candidate database are not included.
+The assessment CSV is included in the repository:
 
-A fresh installation must import the assessment CSV and prepare/import the OSM station-location candidates before station-based optimization can return useful results. The development database is not transferred by cloning the repository.
+```powershell
+python manage.py import_fuel_stations
+```
 
-### 7. Start the development server
+This command rebuilds the `FuelStation` table from the CSV. **It deletes the existing FuelStation rows first**, which also deletes their related location-candidate rows through the database cascade. Do not rerun it after OSM candidates have been imported unless you intend to rebuild those candidates too.
+
+### 7. Prepare and import OSM station candidates
+
+A fresh clone does not include the nationwide OSM PBF extract, generated candidate CSVs, or a pre-populated database. Importing the assessment CSV alone is not enough to provide mapped fuel stops.
+
+The OSM scripts under `fuel_optimizer/services/` are offline data-preparation utilities. They expect large input files under `data/osm/` and use paths/constants defined in the scripts. The candidate importer currently expects:
+
+`data/osm/us_station_candidates_state_filtered.csv`
+
+Review [the data-preparation guide](docs/data-preparation.md) before running these scripts. It describes the required inputs, the intended review workflow, and the important cache/import caveats. Do not assume that running the scripts without checking their configured input/output paths forms a fully automated pipeline.
+
+### 8. Start the server
 
 ```powershell
 python manage.py runserver
 ```
 
-The development server will be available at http://127.0.0.1:8000/.
+Django prints the actual local address. To choose another port:
 
-## API
+```powershell
+python manage.py runserver 9000
+```
 
-### Generate a Route and Fuel-Stop Plan
+To bind to a different interface for a controlled development environment, Django also accepts a host argument, for example `python manage.py runserver 0.0.0.0:8000`. Do not expose the development server directly to the public internet.
 
-**Endpoint:** POST /api/route/preview/
+### 9. (Optional) Create an admin account
 
-**Content-Type:** application/json
+```powershell
+python manage.py createsuperuser
+```
 
-Minimal request (defaults are applied):
+Then open `/admin/` on the local development server to review stations and candidate locations.
+
+## API reference
+
+### Preview a route and fuel-stop plan
+
+- **Method:** `POST`
+- **Path:** `/api/route/preview/`
+- **Content type:** `application/json`
+
+Example using defaults:
 
 ```json
 {
@@ -112,7 +205,7 @@ Minimal request (defaults are applied):
 }
 ```
 
-Full request with overrides:
+Example with vehicle and planning overrides:
 
 ```json
 {
@@ -128,143 +221,159 @@ Full request with overrides:
 }
 ```
 
-### Request Parameters
+### Request fields
 
-| Parameter | Description | Default |
-| --- | --- | --- |
-| origin | Starting US location | Required |
-| destination | Destination US location | Required |
-| fuel_economy_mpg | Driver-reported fuel economy in US MPG | 10 |
-| tank_capacity_gallons | Tank capacity in US gallons; when omitted, derived to preserve a 500-mile full-tank range | 50 at 10 MPG |
-| fuel_type | Selected fuel type | regular |
-| current_fuel_gallons | Fuel currently in the tank; omitted means full tank | Full tank |
-| desired_remaining_fuel_gallons | Desired fuel at destination | 1 |
-| target_stop_count | Preferred number of stops; omit or send null for automatic selection | Automatic |
-| station_price_preference | Preferred station-price category | cheapest |
+| Field | Type | Required | Default / allowed values |
+| --- | --- | --- | --- |
+| `origin` | string | Yes | US starting address or place |
+| `destination` | string | Yes | US destination address or place |
+| `fuel_economy_mpg` | number | No | `10`; must be greater than 0 |
+| `tank_capacity_gallons` | number or null | No | Derived as `500 / MPG` when omitted or null |
+| `fuel_type` | string | No | `regular`; choices: `regular`, `midgrade`, `premium`, `diesel`, `e85` |
+| `current_fuel_gallons` | number or null | No | Full tank when omitted or null |
+| `desired_remaining_fuel_gallons` | number | No | `1`; the effective reserve cannot be below 1 gallon |
+| `target_stop_count` | integer or null | No | Automatic selection when omitted or null; must be 0 or greater |
+| `station_price_preference` | string | No | `cheapest`; choices: `cheapest`, `moderate`, `expensive`, `no_preference` |
 
-Supported fuel types: regular, midgrade, premium, diesel, e85.
+Fuel economy is in US miles per gallon; fuel quantities are in US gallons. Starting fuel and desired reserve cannot exceed tank capacity. The requested reserve is raised to the one-gallon minimum for safety.
 
-Supported station-price preferences: cheapest, moderate, expensive, no_preference.
+**Fuel-grade limitation:** the supplied dataset has one retail-price field per station, not separate price observations for each fuel grade. The `fuel_type` field is accepted and echoed in vehicle details, but it does not currently select a grade-specific price.
 
-### Response
-
-A successful response includes:
-- Route information and route geometry.
-- map_data, a GeoJSON FeatureCollection containing the route, planned stops, and available alternatives with coordinates.
-- Expected and conservative fuel consumption.
-- fuel_cost_estimates.estimated_cost_of_fuel_consumed, an estimate of the value of all fuel consumed.
-- fuel_cost_estimates.estimated_cost_of_starting_fuel_consumed, an estimate of the value of fuel consumed from the starting tank before the first planned stop (or over the full journey when no stop is needed).
-- fuel_stop_plan.summary.estimated_fuel_cost, the estimated additional spend at planned refuelling stops.
-- Planned stations and safe alternative stations.
-- Vehicle, planning preference, and station provenance information.
-
-The consumed-fuel cost uses the median assessment-dataset price among stations positioned along the route. It is a market-price estimate, not the historical receipt price of fuel already in the tank. Stop-purchase expenditure is reported separately.
-
-Alternative stations are checked as replacements for their corresponding planned stop and for reachability to the next planned stop. If a backup is used, recalculate the remaining journey using the actual location and fuel level because downstream purchase quantities may change.
-
-HTTP status codes:
-- 200: route-planning request processed successfully.
-- 400: invalid or incomplete request.
-- 502: external geocoding, routing, or route-planning dependency failed.
-
-### PowerShell Example
+### PowerShell request
 
 ```powershell
 $body = @{
     origin = "Austin, TX"
     destination = "Dallas, TX"
+    fuel_economy_mpg = 25
+    tank_capacity_gallons = 15
+    fuel_type = "regular"
+    current_fuel_gallons = 10
+    desired_remaining_fuel_gallons = 2
+    target_stop_count = 1
+    station_price_preference = "cheapest"
 } | ConvertTo-Json
 
-Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/route/preview/" -Method Post -ContentType "application/json" -Body $body
+Invoke-RestMethod `
+    -Uri "http://127.0.0.1:8000/api/route/preview/" `
+    -Method Post `
+    -ContentType "application/json" `
+    -Body $body
 ```
 
-## Fuel-Planning Logic
+Change the port in the URL if you started Django on a different port.
 
-### Fuel Economy Variation
+### HTTP status codes
 
-The optimizer models a default 5% variation around the driver's reported MPG. For a reported 25 MPG, the lower, average, and upper estimates are 23.75, 25, and 26.25 MPG. Expected consumption uses average MPG; fuel-safety checks use lower MPG.
-
-### Stop-Count Optimization
-
-When a target count is supplied, it is treated as a target. If infeasible, a nearby feasible count is selected. When omitted, feasible stop counts are compared and the lowest-cost plan found within the bounded search is selected using the chosen price preference. Fuel safety takes priority. Search is bounded to at most eight stops and 50,000 combinations per stop count.
-
-### Minimum Fuel Reserve
-
-The optimizer enforces at least one US gallon of reserve. A higher requested destination reserve takes precedence. Purchase quantities are rounded upward to hundredths of a gallon.
-
-## Application Structure
-
-The backend is organized by responsibility so route orchestration, external
-integrations, domain calculations, and response formatting can be tested
-independently.
-
-| Module | Responsibility |
+| Status | Meaning |
 | --- | --- |
-| `views.py` | HTTP request/response handling |
-| `serializers.py` | Request validation and dependent defaults |
-| `services/route_planner.py` | Coordinates the route-planning workflow |
-| `services/geocoding.py` | Geoapify address lookup, validation, and cache |
-| `services/geoapify.py` | Geoapify routing and optional Places adapter |
-| `services/route_geometry.py` | Projects station coordinates onto route geometry |
-| `services/station_data.py` | Loads CSV-priced stations and eligible OSM locations |
-| `services/fuel_calculator.py` | Fuel, range, MPG, and distance calculations |
-| `services/stop_optimizer_validation.py` | Validates and normalizes optimizer inputs |
-| `services/stop_plan_evaluation.py` | Validates stations and evaluates one proposed stop sequence |
-| `services/stop_plan_search.py` | Searches and ranks feasible stop combinations |
-| `services/stop_alternatives.py` | Evaluates backup station reachability |
-| `services/stop_optimizer_response.py` | Builds feasible and infeasible optimizer responses |
-| `services/route_costs.py` | Estimates consumed-fuel value from assessment prices |
-| `services/route_map.py` | Serializes route and station features as GeoJSON |
-| `services/route_response.py` | Assembles the route-preview response |
+| `200` | The route-planning request was processed; inspect the response's planning feasibility fields for the result |
+| `400` | Request validation failed |
+| `502` | A geocoding, routing, geometry, or planning dependency prevented completion |
 
-Functions should have one clear responsibility. The route planner and stop
-optimizer are orchestration layers; calculations, validation, search,
-integration, and serialization belong in their dedicated modules.
+A successful HTTP response does not mean that every station coordinate is verified. Review the response's station provenance and feasibility details.
 
-## Automated Tests
+## Response overview
 
-Tests use Django's test runner and mock external HTTP requests. The suite
-covers request defaults and validation, fuel calculations, route planning,
-Geoapify/geocoding response handling and caching, station provenance,
-route geometry, stop optimization, backup stations, and response
-serialization.
+The response is wrapped in a `success` flag and a `data` object on success. The data includes:
 
-Run the full suite:
+- Origin and destination details.
+- Driving-route distance, duration, and geometry.
+- `map_data`: a GeoJSON FeatureCollection for the route and available planned/alternative station markers.
+- Vehicle and planning-preference values used for the calculation.
+- Expected fuel consumption using average MPG and conservative consumption using lower MPG.
+- A fuel-stop plan with feasibility, selected stop count, planned station details, purchase quantities, purchase estimates, and alternatives where available.
+- Station-data counts and source/provenance information.
+
+Fuel-cost fields represent different concepts:
+
+- The consumed-fuel estimate values fuel consumed across the journey using the median assessment-dataset price among stations positioned along the route. It is an estimate, not the price actually paid for fuel already in the tank.
+- The stop-plan estimated fuel cost is the additional amount spent purchasing fuel at the recommended stops.
+
+Alternative stations are evaluated as replacements for their corresponding planned stop and for reachability to the next planned stop. If a driver uses an alternative, the remaining journey should be recalculated from the actual station and actual fuel level; later purchase quantities may change.
+
+## Project structure
+
+```text
+route_fuel/
+├── route_fuel/                 # Django project configuration
+│   ├── settings.py
+│   └── urls.py
+├── fuel_optimizer/
+│   ├── models.py                # Stations, OSM candidates, persistent caches
+│   ├── serializers.py           # API input validation and defaults
+│   ├── views.py                 # HTTP endpoint
+│   ├── admin.py                 # Station and candidate review in Django admin
+│   ├── migrations/
+│   ├── management/commands/
+│   │   └── import_fuel_stations.py
+│   ├── services/
+│   │   ├── route_planner.py     # End-to-end orchestration
+│   │   ├── geocoding.py         # Geoapify address lookup
+│   │   ├── geoapify.py          # Geoapify driving-route adapter
+│   │   ├── station_data.py      # Eligible priced-station snapshot
+│   │   ├── route_geometry.py    # Project station coordinates onto route
+│   │   ├── fuel_calculator.py   # Fuel, MPG, range and reserve calculations
+│   │   ├── stop_optimizer.py    # Optimizer orchestration
+│   │   ├── stop_plan_search.py  # Bounded combination search and ranking
+│   │   ├── stop_plan_evaluation.py
+│   │   ├── stop_optimizer_validation.py
+│   │   ├── stop_alternatives.py
+│   │   ├── route_costs.py
+│   │   ├── route_map.py
+│   │   └── route_response.py
+│   └── test_*.py / tests.py     # Automated tests
+├── data/osm/                   # Local OSM source/preparation files (not included)
+├── fuel-prices-for-be-assessment.csv
+├── requirements.txt
+└── manage.py
+```
+
+See [the architecture and operational notes](docs/architecture.md) for service responsibilities and cache behaviour.
+
+## Caching and performance
+
+The project uses several distinct caches:
+
+| Cached data | Storage | Lifetime / invalidation |
+| --- | --- | --- |
+| Geocoding results | Django cache backend | 24 hours |
+| Driving-route results | Django cache backend | 6 hours |
+| Eligible station snapshot | `StationDatasetCache` database model | Until station/candidate save/delete signals invalidate it |
+| Station projections for a route | `RouteStationPositionCache` database model | Until station/candidate save/delete signals invalidate it |
+
+The configured Django cache backend is file-based and writes under `.django_cache/`. The per-entry geocoding and route timeouts override the backend's default timeout. This means successful address and route lookups can survive a server restart on the same machine.
+
+The station snapshot and route-position caches are stored in the database. They avoid rebuilding the station list and re-projecting every candidate on every request.
+
+**Bulk operations do not emit Django model save signals.** The CSV importer deletes old station rows (which triggers delete signals) and then bulk-creates new rows. The OSM candidate import utility uses `bulk_create`, which does not trigger the cache-invalidation signals. If candidate data is bulk-imported after the station snapshot has already been built, the caches may need to be cleared/rebuilt before the new candidates appear. See [the data-preparation guide](docs/data-preparation.md).
+
+## Tests
+
+Run the Django system check and full automated test suite:
 
 ```powershell
 python manage.py check
 python manage.py test
 ```
 
-Tests do not require a live Geoapify API key or make real external requests.
-The GitHub Actions workflow runs the Django system check and test suite for
-pull requests targeting `main`.
+The suite uses Django's test runner and mocks external HTTP requests; tests should not need a live Geoapify key or make real API calls.
 
-## External API Efficiency
+The GitHub Actions workflow in `.github/workflows/tests.yml` runs the system check and test suite on pushes to `main` / `feature/**` and pull requests targeting `main`.
 
-- Origin and destination geocoding requests run concurrently.
-- Successful geocoding results are cached for 24 hours.
-- Successful route results are cached for 6 hours.
-- The planner makes no separate Places API lookup.
-- The cache uses Django's default in-process backend. Entries are cleared when the process restarts; deployments with multiple workers should configure a shared cache backend.
+## Limitations and operational notes
 
-## Current Limitations
-
-- The current geocoding and routing configuration is intended for US journeys.
-- Fuel prices are limited to the original assessment dataset.
-- The assessment CSV is included, but large OSM source files and prepared candidate database are not distributed with the repository.
-- OSM candidate coordinates are provisional where not independently verified.
-- The assessment dataset provides one retail-price field; selecting a fuel type does not currently filter separate grade-specific price records.
-- The consumed-fuel cost is an estimate, not a historical receipt value.
-- Alternative stops require recalculation of the remaining plan after use.
-- The project currently uses SQLite.
-- This repository provides a backend API; a separate frontend is outside the backend scope.
-
-## Running Tests
-
-```powershell
-python manage.py test
-```
+- The geocoding request is restricted to US results; the application is intended for US journeys.
+- Fuel prices are limited to the supplied assessment dataset.
+- The dataset contains one retail-price field per station; prices are not separated by fuel grade.
+- OSM review candidates can be used for mapping before manual verification. Their coordinates may be provisional.
+- OSM ways are represented by an approximate mean of their node vertices during extraction; this is not a true polygon centroid.
+- The stop search is deliberately bounded. If it samples a large combination space, the selected plan is the best plan found in that sample.
+- Consumed-fuel cost is a market-price estimate, not a historical receipt value.
+- A backup station is not a complete replacement plan for every downstream stop; recalculate after using one.
+- SQLite is configured by default. Production deployment should use a production-appropriate database, shared cache, secure secret management, HTTPS, restricted hosts, and Django's deployment checklist.
+- The checked-in settings are development-oriented (`DEBUG=True`, empty `ALLOWED_HOSTS`). Do not deploy them unchanged.
+- This repository contains the backend API; a frontend is outside its current scope.
 
 ## License
 
