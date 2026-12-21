@@ -28,25 +28,43 @@ from fuel_optimizer.services.stop_plan_evaluation import _evaluate_plan
 
 
 @dataclass(frozen=True)
+class _PathNode:
+    """Persistent linked path node; appending a station is O(1)."""
+
+    station_index: int
+    previous: "_PathNode | None"
+
+
+@dataclass(frozen=True)
 class _PlanLabel:
-    """Best objective values and path reaching one station state."""
+    """Best objective values and linked path reaching one station state."""
 
     primary: float
     secondary: float
     tertiary: float
-    path: tuple[int, ...]
-    station_ids: tuple[str, ...]
+    path_node: _PathNode | None
+    stop_count: int
 
     @property
-    def key(self) -> tuple[Any, ...]:
-        """Return a deterministic lexicographic comparison key."""
+    def key(self) -> tuple[float, float, float, int]:
+        """Return the deterministic objective and stop-count key."""
         return (
             self.primary,
             self.secondary,
             self.tertiary,
-            len(self.path),
-            self.station_ids,
+            self.stop_count,
         )
+
+
+def _reconstruct_path(path_node: _PathNode | None) -> tuple[int, ...]:
+    """Rebuild station indices once, after the optimal path is selected."""
+    path = []
+    current = path_node
+    while current is not None:
+        path.append(current.station_index)
+        current = current.previous
+    path.reverse()
+    return tuple(path)
 
 
 def _normal_arrival_fuel(
@@ -141,18 +159,21 @@ def _station_score(
     else:
         contributions = (detour, purchase_cost, price_deviation)
 
-    path = label.path
-    station_ids = label.station_ids
+    path_node = label.path_node
+    stop_count = label.stop_count
     if next_station_index is not None:
-        path += (next_station_index,)
-        station_ids += (str(next_station_index),)
+        path_node = _PathNode(
+            station_index=next_station_index,
+            previous=label.path_node,
+        )
+        stop_count += 1
 
     return _PlanLabel(
         primary=label.primary + contributions[0],
         secondary=label.secondary + contributions[1],
         tertiary=label.tertiary + contributions[2],
-        path=path,
-        station_ids=station_ids,
+        path_node=path_node,
+        stop_count=stop_count,
     )
 
 
@@ -184,8 +205,8 @@ def _initial_labels(
             primary=0.0,
             secondary=0.0,
             tertiary=0.0,
-            path=(index,),
-            station_ids=(str(index),),
+            path_node=_PathNode(station_index=index, previous=None),
+            stop_count=1,
         )
 
     return first_arrivals, first_labels
@@ -474,8 +495,8 @@ def _find_best_unconstrained(
             primary=0.0,
             secondary=0.0,
             tertiary=0.0,
-            path=(),
-            station_ids=(),
+            path_node=None,
+            stop_count=0,
         )
 
     for index, station in enumerate(stations):
@@ -595,9 +616,10 @@ def find_best_plan(
         )
         if best_label is None:
             return None, None
-        selected_count = len(best_label.path)
+        selected_count = best_label.stop_count
+        selected_indices = _reconstruct_path(best_label.path_node)
         selected_stations = tuple(
-            stations[index] for index in best_label.path
+            stations[index] for index in selected_indices
         )
     else:
         feasible_counts = _feasible_stop_counts(
@@ -641,8 +663,9 @@ def find_best_plan(
             raise StopOptimizationError(
                 "Exact stop-count reachability and optimization disagreed."
             )
+        selected_indices = _reconstruct_path(best_label.path_node)
         selected_stations = tuple(
-            stations[index] for index in best_label.path
+            stations[index] for index in selected_indices
         )
 
     plan = _evaluate_plan(
