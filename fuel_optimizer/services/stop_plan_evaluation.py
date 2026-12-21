@@ -8,12 +8,10 @@ from fuel_optimizer.services.fuel_calculator import (
 )
 from fuel_optimizer.services.stop_optimizer_utils import (
     FUEL_COMPARISON_TOLERANCE,
+    StopOptimizationError,
     round_purchase_up,
 )
 
-
-class StopOptimizationError(ValueError):
-    """Raised when station or fuel-stop evaluation inputs are invalid."""
 
 
 def _station_price(station: dict[str, Any]) -> float:
