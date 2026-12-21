@@ -76,6 +76,32 @@ class RoutePreviewAPITests(SimpleTestCase):
         mock_plan.assert_called_once()
 
     @patch("fuel_optimizer.views.plan_route")
+    def test_defaults_allow_a_minimal_origin_and_destination_request(self, mock_plan):
+        """The API should apply the documented vehicle and auto-plan defaults."""
+
+        mock_plan.return_value = self.planned_result
+
+        response = self.client.post(
+            self.endpoint,
+            {
+                "origin": "Austin, TX",
+                "destination": "Dallas, TX",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.json()["success"])
+
+        call = mock_plan.call_args.kwargs
+        self.assertEqual(call["fuel_economy_mpg"], 10.0)
+        self.assertEqual(call["tank_capacity_gallons"], 50.0)
+        self.assertEqual(call["current_fuel_gallons"], 50.0)
+        self.assertEqual(call["desired_remaining_fuel_gallons"], 1.0)
+        self.assertIsNone(call["target_stop_count"])
+        self.assertEqual(call["station_price_preference"], "cheapest")
+
+    @patch("fuel_optimizer.views.plan_route")
     def test_empty_origin_returns_validation_error(self, mock_plan):
         """An empty origin should be rejected before route planning."""
 
