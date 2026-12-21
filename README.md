@@ -186,7 +186,7 @@ The optimizer models a default 5% variation around the driver's reported MPG. Fo
 
 ### Stop-Count Optimization
 
-When a target count is supplied, it is treated as a target. If infeasible, a nearby feasible count is selected. When omitted, feasible stop counts are compared and the lowest-cost plan is selected using the chosen price preference. Fuel safety takes priority. Search is bounded to at most eight stops and 50,000 combinations per stop count.
+When a target count is supplied, it is treated as a target. If infeasible, a nearby feasible count is selected. When omitted, feasible stop counts are compared and the lowest-cost plan found within the bounded search is selected using the chosen price preference. Fuel safety takes priority. Search is bounded to at most eight stops and 50,000 combinations per stop count.
 
 ### Minimum Fuel Reserve
 
