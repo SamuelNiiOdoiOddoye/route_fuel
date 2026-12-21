@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import logging
+from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -22,6 +24,9 @@ from fuel_optimizer.services.route_response import build_route_response
 from fuel_optimizer.services.station_data import get_usable_fuel_stations
 from fuel_optimizer.services.stop_optimizer import optimize_fuel_stops
 from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
+
+
+logger = logging.getLogger(__name__)
 
 
 class RoutePlanningError(Exception):
@@ -136,23 +141,45 @@ def plan_route(
     station_price_preference: str,
 ) -> dict[str, Any]:
     """Generate a route preview and its fuel-stop recommendation."""
+    request_started = perf_counter()
     try:
+        stage_started = perf_counter()
         origin_location, destination_location = _geocode_endpoints(
             origin, destination
         )
+        logger.info(
+            "route_preview_timing stage=geocoding duration_ms=%.1f",
+            (perf_counter() - stage_started) * 1000,
+        )
+
+        stage_started = perf_counter()
         route = get_driving_route(
             start_latitude=origin_location["latitude"],
             start_longitude=origin_location["longitude"],
             end_latitude=destination_location["latitude"],
             end_longitude=destination_location["longitude"],
         )
+        logger.info(
+            "route_preview_timing stage=driving_route duration_ms=%.1f",
+            (perf_counter() - stage_started) * 1000,
+        )
         distance_miles = meters_to_miles(route["distance_meters"])
         mpg_estimates, expected_fuel, conservative_fuel = (
             _calculate_route_fuel(distance_miles, fuel_economy_mpg)
         )
+        stage_started = perf_counter()
         usable_stations, positioned_stations = _position_station_candidates(
             route["geometry"]
         )
+        logger.info(
+            "route_preview_timing stage=station_positions duration_ms=%.1f "
+            "usable=%d positioned=%d",
+            (perf_counter() - stage_started) * 1000,
+            len(usable_stations),
+            len(positioned_stations),
+        )
+
+        stage_started = perf_counter()
         fuel_stop_plan = _create_fuel_stop_plan(
             stations=positioned_stations,
             distance_miles=distance_miles,
@@ -163,7 +190,13 @@ def plan_route(
             target_stop_count=target_stop_count,
             station_price_preference=station_price_preference,
         )
-        return build_route_response(
+        logger.info(
+            "route_preview_timing stage=stop_optimizer duration_ms=%.1f",
+            (perf_counter() - stage_started) * 1000,
+        )
+
+        stage_started = perf_counter()
+        response = build_route_response(
             origin=origin,
             destination=destination,
             origin_location=origin_location,
@@ -178,6 +211,15 @@ def plan_route(
             usable_stations=usable_stations,
             fuel_stop_plan=fuel_stop_plan,
         )
+        logger.info(
+            "route_preview_timing stage=response_build duration_ms=%.1f",
+            (perf_counter() - stage_started) * 1000,
+        )
+        logger.info(
+            "route_preview_timing stage=total duration_ms=%.1f",
+            (perf_counter() - request_started) * 1000,
+        )
+        return response
     except (
         FuelCalculationError,
         GeocodingError,
