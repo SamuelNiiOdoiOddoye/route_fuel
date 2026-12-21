@@ -224,3 +224,6 @@ __marimo__/
 
 # Local OpenStreetMap datasets and generated files
 /data/osm/
+
+# Persistent local Geoapify response cache
+.django_cache/

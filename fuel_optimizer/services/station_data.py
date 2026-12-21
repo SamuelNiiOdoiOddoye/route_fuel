@@ -1,12 +1,18 @@
-"""Load assessment-priced stations with eligible OpenStreetMap coordinates."""
+"""Load and persist the assessment-priced station snapshot."""
 
+import logging
 import math
 from typing import Any
 
 from django.db.models import Case, Count, IntegerField, Value, When
 
-from fuel_optimizer.models import FuelStationLocationCandidate
+from fuel_optimizer.models import (
+    FuelStationLocationCandidate,
+    StationDatasetCache,
+)
 
+
+logger = logging.getLogger(__name__)
 
 OSM_PROVIDER = "openstreetmap"
 ELIGIBLE_CANDIDATE_STATUSES = (
@@ -16,7 +22,7 @@ ELIGIBLE_CANDIDATE_STATUSES = (
 
 
 def _get_duplicated_feature_ids() -> set[str]:
-    """Identify OSM features incorrectly linked to multiple assessment stations."""
+    """Identify OSM features incorrectly linked to multiple stations."""
     duplicate_features = (
         FuelStationLocationCandidate.objects
         .filter(
@@ -25,10 +31,7 @@ def _get_duplicated_feature_ids() -> set[str]:
         )
         .values("external_place_id")
         .annotate(
-            linked_station_count=Count(
-                "fuel_station_id",
-                distinct=True,
-            )
+            linked_station_count=Count("fuel_station_id", distinct=True)
         )
         .filter(linked_station_count__gt=1)
         .values_list("external_place_id", flat=True)
@@ -67,7 +70,7 @@ def _get_ranked_candidates():
 
 
 def _has_valid_coordinates(latitude: float, longitude: float) -> bool:
-    """Reject missing, non-finite, or out-of-range map coordinates."""
+    """Reject missing, non-finite, or out-of-range coordinates."""
     return (
         math.isfinite(latitude)
         and math.isfinite(longitude)
@@ -77,7 +80,7 @@ def _has_valid_coordinates(latitude: float, longitude: float) -> bool:
 
 
 def _serialize_station_candidate(candidate) -> dict[str, Any]:
-    """Combine the CSV price with the selected OSM location and provenance."""
+    """Combine the CSV price with the selected OSM location."""
     station = candidate.fuel_station
     is_verified = (
         candidate.candidate_status
@@ -89,9 +92,7 @@ def _serialize_station_candidate(candidate) -> dict[str, Any]:
         "address": station.address,
         "city": station.city,
         "state": station.state,
-        # Retail prices are copied only from the original assessment CSV.
-        "retail_price": station.retail_price,
-        # Coordinates and verification metadata are supplied by OSM review.
+        "retail_price": str(station.retail_price),
         "latitude": candidate.latitude,
         "longitude": candidate.longitude,
         "location_provider": candidate.location_provider,
@@ -103,13 +104,8 @@ def _serialize_station_candidate(candidate) -> dict[str, Any]:
     }
 
 
-def get_usable_fuel_stations() -> list[dict[str, Any]]:
-    """Return one eligible, non-ambiguous OSM location per priced station.
-
-    Accepted candidates are preferred over review candidates. Review
-    candidates remain usable for the MVP, but their provisional status
-    is preserved for the API response.
-    """
+def _build_usable_station_snapshot() -> list[dict[str, Any]]:
+    """Build the snapshot once from the assessment CSV and OSM candidates."""
     duplicated_feature_ids = _get_duplicated_feature_ids()
     included_station_ids: set[int] = set()
     usable_stations = []
@@ -128,3 +124,24 @@ def get_usable_fuel_stations() -> list[dict[str, Any]]:
         included_station_ids.add(station_id)
 
     return usable_stations
+
+
+def get_usable_fuel_stations() -> list[dict[str, Any]]:
+    """Return the persisted snapshot; rebuild only after source data changes."""
+    cached = (
+        StationDatasetCache.objects
+        .filter(pk="osm")
+        .values_list("stations", flat=True)
+        .first()
+    )
+    if cached is not None:
+        logger.info("station_dataset_cache=hit stations=%d", len(cached))
+        return cached
+
+    logger.info("station_dataset_cache=miss; rebuilding snapshot")
+    stations = _build_usable_station_snapshot()
+    StationDatasetCache.objects.update_or_create(
+        cache_key="osm",
+        defaults={"stations": stations},
+    )
+    return stations

@@ -1,5 +1,6 @@
 """Find safe backup stations for each planned fuel stop."""
 
+from bisect import bisect_left, bisect_right
 from typing import Any
 
 from fuel_optimizer.services.fuel_calculator import (
@@ -132,8 +133,16 @@ def _find_alternatives_for_stop(
     lower_mpg: float,
 ) -> list[dict[str, Any]]:
     """Collect, rank, and limit safe replacements for one planned stop."""
+    route_distances = [station["route_distance_miles"] for station in stations]
+    start_index = bisect_right(
+        route_distances, context["previous_route_distance"]
+    )
+    end_index = bisect_left(
+        route_distances, context["next_route_distance"]
+    )
+
     alternatives = []
-    for station in stations:
+    for station in stations[start_index:end_index]:
         alternative = _evaluate_alternative(
             station=station,
             planned_station_id=planned_stop["station_id"],
@@ -158,6 +167,12 @@ def build_alternatives(
     destination_reserve_gallons: float,
 ) -> list[dict[str, Any]]:
     """Build safe backup-station lists, one list for each planned stop."""
+    # Stations are prepared in route order by the optimizer. Sorting here as
+    # well keeps this helper correct when called independently in tests or
+    # from another service.
+    stations = sorted(
+        stations, key=lambda item: item["route_distance_miles"]
+    )
     results = []
     for index, planned_stop in enumerate(planned_stops):
         context = _get_alternative_context(
