@@ -64,9 +64,11 @@ Review candidates can be used provisionally for the assessment workflow, but the
 - Lower MPG is used for conservative reachability checks.
 - A minimum one-gallon reserve is enforced; a higher requested destination reserve takes precedence.
 - A supplied target stop count is attempted first; if infeasible, the nearest feasible count is selected.
-- With no target count, the optimizer compares feasible counts.
-- Price preferences rank only plans that pass fuel-safety checks.
-- Search is bounded to eight stops and 50,000 combinations per stop count. When the full search space exceeds that bound, the best sampled plan is returned; it is not guaranteed to be the global optimum.
+- With no target count, an exact shortest/longest-path dynamic program selects the globally best feasible station sequence.
+- With a target count, a bitset reachability pass finds the nearest feasible count, then a layered dynamic program optimizes that exact count.
+- Price preferences rank only plans that pass fuel-safety checks. Purchase costs, median-price deviation, and detour distance are additive path objectives.
+- The route-ordered station graph is acyclic. Intermediate arrival fuel after a rounded purchase is determined by cumulative distance and the one-cent gallon rounding remainder, so the optimizer does not need to retain or sample complete station combinations.
+- The guarantee is mathematical optimality over the supplied route-positioned station candidates and the documented fuel model. It does not guarantee that the underlying station dataset or provisional OSM coordinates are complete or accurate.
 
 ## Cache behaviour and invalidation
 
