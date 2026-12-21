@@ -23,3 +23,7 @@ def round_purchase_up(quantity: float) -> float:
         rounding=ROUND_CEILING,
     )
     return float(rounded_quantity)
+
+
+class StopOptimizationError(ValueError):
+    """Raised when fuel-stop optimization inputs are invalid."""
