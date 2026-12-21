@@ -167,7 +167,15 @@ def build_alternatives(
     destination_reserve_gallons: float,
 ) -> list[dict[str, Any]]:
     """Build safe backup-station lists, one list for each planned stop."""
-    # Stations are prepared in route order by the optimizer. Sorting here as\n    # well keeps this helper correct when called independently in tests or\n    # from another service.\n    stations = sorted(\n        stations, key=lambda item: item["route_distance_miles"]\n    )\n    results = []\n    for index, planned_stop in enumerate(planned_stops):\n        context = _get_alternative_context(
+    # Stations are prepared in route order by the optimizer. Sorting here as
+    # well keeps this helper correct when called independently in tests or
+    # from another service.
+    stations = sorted(
+        stations, key=lambda item: item["route_distance_miles"]
+    )
+    results = []
+    for index, planned_stop in enumerate(planned_stops):
+        context = _get_alternative_context(
             stop_index=index,
             planned_stops=planned_stops,
             route_distance_miles=route_distance_miles,
