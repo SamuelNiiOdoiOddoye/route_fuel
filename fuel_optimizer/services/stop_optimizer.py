@@ -36,6 +36,10 @@ from fuel_optimizer.services.stop_plan_evaluation import (
     _evaluate_plan,
     _prepare_stations,
 )
+from fuel_optimizer.services.stop_optimizer_response import (
+    build_feasible_plan_response,
+    build_infeasible_plan_response,
+)
 
 
 VALID_PRICE_PREFERENCES = {
@@ -189,41 +193,16 @@ def optimize_fuel_stops(
     )
 
     if selected_plan is None:
-        return {
-            "feasible": False,
-            "target_stop_count": target_stop_count,
-            "recommended_stop_count": None,
-            "target_was_met": False,
-            "adjustment_required": True,
-            "message": (
-                "No fuel-safe stop plan could be found with the "
-                "available priced station locations."
-            ),
-            "station_count_available": len(prepared_stations),
-            "station_price_preference": station_price_preference,
-            "mpg_estimates": mpg_estimates,
-            "minimum_reserve_gallons": round(
-                effective_destination_reserve,
-                2,
-            ),
-            "planned_stops": [],
-            "alternatives": [],
-            "summary": {
-                "stop_count": None,
-                "total_purchase_gallons": 0.0,
-                "estimated_fuel_cost": 0.0,
-                "expected_consumption_gallons": round(
-                    route_distance / average_mpg,
-                    2,
-                ),
-                "conservative_consumption_gallons": round(
-                    route_distance / lower_mpg,
-                    2,
-                ),
-                "estimated_arrival_fuel_gallons": None,
-                "total_detour_miles": 0.0,
-            },
-        }
+        return build_infeasible_plan_response(
+            target_stop_count=target_stop_count,
+            station_count=len(prepared_stations),
+            price_preference=station_price_preference,
+            mpg_estimates=mpg_estimates,
+            route_distance_miles=route_distance,
+            lower_mpg=lower_mpg,
+            average_mpg=average_mpg,
+            destination_reserve_gallons=effective_destination_reserve,
+        )
 
     alternatives = _build_alternatives(
         planned_stops=selected_plan["stops"],
@@ -235,68 +214,13 @@ def optimize_fuel_stops(
         destination_reserve_gallons=effective_destination_reserve,
     )
 
-    target_was_met = (
-        True
-        if target_stop_count is None
-        else selected_count == target_stop_count
+    return build_feasible_plan_response(
+        selected_plan=selected_plan,
+        selected_count=selected_count,
+        target_stop_count=target_stop_count,
+        station_count=len(prepared_stations),
+        price_preference=station_price_preference,
+        mpg_estimates=mpg_estimates,
+        destination_reserve_gallons=effective_destination_reserve,
+        alternatives=alternatives,
     )
-
-    message = (
-        f"Automatically selected the lowest-cost feasible plan found by the bounded search "
-        f"with {selected_count} fuel stops."
-        if target_stop_count is None
-        else (
-            "The requested number of fuel stops is feasible."
-            if target_was_met
-            else (
-                f"The requested {target_stop_count} fuel stops were not "
-                f"feasible. A plan with {selected_count} stops was found."
-            )
-        )
-    )
-
-    return {
-        "feasible": True,
-        "target_stop_count": target_stop_count,
-        "recommended_stop_count": selected_count,
-        "target_was_met": target_was_met,
-        "adjustment_required": not target_was_met,
-        "message": message,
-        "station_count_available": len(prepared_stations),
-        "station_price_preference": station_price_preference,
-        "mpg_estimates": mpg_estimates,
-        "minimum_reserve_gallons": round(
-            effective_destination_reserve,
-            2,
-        ),
-        "planned_stops": selected_plan["stops"],
-        "alternatives": alternatives,
-        "alternative_station_note": (
-            "Alternatives are checked as replacements for the corresponding "
-            "planned stop and for reachability to the next planned stop. "
-            "If an alternative is used, recalculate the remaining journey "
-            "from the vehicle's actual location and fuel level before "
-            "continuing, because downstream purchase quantities may change."
-        ),
-        "summary": {
-            "stop_count": selected_plan["stop_count"],
-            "total_purchase_gallons": selected_plan[
-                "total_purchase_gallons"
-            ],
-            "estimated_fuel_cost": selected_plan[
-                "estimated_fuel_cost"
-            ],
-            "expected_consumption_gallons": selected_plan[
-                "expected_consumption_gallons"
-            ],
-            "conservative_consumption_gallons": selected_plan[
-                "conservative_consumption_gallons"
-            ],
-            "estimated_arrival_fuel_gallons": selected_plan[
-                "estimated_arrival_fuel_gallons"
-            ],
-            "total_detour_miles": selected_plan[
-                "total_detour_miles"
-            ],
-        },
-    }
