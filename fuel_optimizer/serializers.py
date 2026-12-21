@@ -16,7 +16,7 @@ class RouteRequestSerializer(serializers.Serializer):
 
     # Vehicle
     fuel_economy_mpg = serializers.FloatField(min_value=0.1, required=False, default=10.0)
-    tank_capacity_gallons = serializers.FloatField(min_value=0.1, required=False, default=50.0)
+    tank_capacity_gallons = serializers.FloatField(min_value=0.1, required=False, allow_null=True, default=None)
 
     fuel_type = serializers.ChoiceField(
         choices=[
@@ -64,6 +64,11 @@ class RouteRequestSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         tank_capacity = attrs["tank_capacity_gallons"]
+        if tank_capacity is None:
+            # Preserve the assessment's 500-mile maximum-range assumption.
+            tank_capacity = 500.0 / attrs["fuel_economy_mpg"]
+            attrs["tank_capacity_gallons"] = tank_capacity
+
         current_fuel = attrs["current_fuel_gallons"]
         if current_fuel is None:
             current_fuel = tank_capacity
