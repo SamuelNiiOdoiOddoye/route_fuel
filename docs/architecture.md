@@ -21,41 +21,41 @@ The view owns HTTP concerns. Domain calculations and provider adapters remain in
 
 ### FuelStation
 
-Represents a station from the supplied assessment CSV. It stores the station identity and assessment retail price. Coordinates on this model are nullable and represent a separately maintained station location; the current route-planning loader obtains coordinates from candidate records.
+Stores station identity and retail price from the supplied assessment CSV. Its coordinate fields are nullable; route planning currently uses coordinates from candidate records.
 
-The uniqueness constraint uses station ID, address, city, and state.
+A uniqueness constraint identifies a station by station ID, address, city, and state.
 
 ### FuelStationLocationCandidate
 
-Represents a possible match between an assessment station and an external mapped feature. Candidate status is one of:
+Stores a possible match between an assessment station and an external mapped feature:
 
 - `review`: provisional candidate; eligible for route positioning.
-- `accepted`: accepted match; treated as verified by the application.
+- `accepted`: reviewed match; reported as verified.
 - `rejected`: excluded from route positioning.
 
-The confidence value is a heuristic score. It must not be interpreted as a statistical probability.
+The confidence value is a heuristic score, not a statistical probability.
 
-### Persistent cache models
+### Persistent caches
 
-- `StationDatasetCache` stores the serialized list of eligible priced stations.
-- `RouteStationPositionCache` stores both the usable station list and its projections for a route geometry.
+- `StationDatasetCache` stores the eligible priced-station snapshot.
+- `RouteStationPositionCache` stores usable stations and their projections for a route geometry.
 
-The route cache key is derived from normalized route geometry. The current `station_signature` value is a fixed version marker (`dataset-v1`); it is not currently computed from a hash of the station dataset.
+The route cache key is derived from route geometry. The `station_signature` field currently contains a fixed version marker rather than a hash of the candidate dataset.
 
 ## Data provenance and selection rules
 
-The optimizer's station price comes from `FuelStation.retail_price`. The candidate's coordinates, external ID, confidence, and candidate status come from `FuelStationLocationCandidate`.
+Station prices come from `FuelStation.retail_price`. Coordinates, external IDs, confidence scores, and review status come from `FuelStationLocationCandidate`.
 
 The station loader:
 
 1. Considers OSM candidates with status `review` or `accepted`.
-2. Excludes OSM feature IDs associated with more than one assessment station.
-3. Chooses no more than one candidate for each assessment station.
+2. Excludes OSM feature IDs linked to multiple assessment stations.
+3. Selects at most one candidate per assessment station.
 4. Prefers accepted candidates, then higher confidence, then lower candidate ID.
-5. Rejects invalid latitude/longitude values.
-6. Combines the selected candidate location with the original assessment station price.
+5. Rejects invalid coordinates.
+6. Combines the selected OSM location with the original assessment price.
 
-This is a deliberate compromise for the assessment workflow: unverified candidate coordinates can be used, but their provisional status is included in the response.
+Review candidates can be used provisionally for the assessment workflow, but their status is retained in the API response.
 
 ## Fuel-planning policy
 
@@ -65,28 +65,36 @@ This is a deliberate compromise for the assessment workflow: unverified candidat
 - A minimum one-gallon reserve is enforced; a higher requested destination reserve takes precedence.
 - A supplied target stop count is attempted first; if infeasible, the nearest feasible count is selected.
 - With no target count, the optimizer compares feasible counts.
-- Price preferences rank only plans that pass the fuel-safety checks.
-- Search is bounded to eight stops and 50,000 combinations per stop count. When the full search space exceeds that bound, combinations are sampled across the lexicographic rank space. This bounds request work but means the best sampled plan is not guaranteed to be the global optimum.
+- Price preferences rank only plans that pass fuel-safety checks.
+- Search is bounded to eight stops and 50,000 combinations per stop count. When the full search space exceeds that bound, the best sampled plan is returned; it is not guaranteed to be the global optimum.
 
 ## Cache behaviour and invalidation
 
 ### External API cache
 
-`geocoding.py` stores successful geocoding results for 24 hours. `geoapify.py` stores successful route results for six hours. Both use Django's configured cache backend, which is file-based in the checked-in settings.
+`geocoding.py` caches successful geocoding results for 24 hours. `geoapify.py` caches successful driving routes for six hours. Both use the configured file-based Django cache in the checked-in settings.
 
-### Station dataset and route projection caches
+### Station and route caches
 
-The station snapshot and route-position caches are database records. Model `post_save` and `post_delete` signals on `FuelStation` and `FuelStationLocationCandidate` delete both cache tables.
+The station snapshot and route projections are database records. Model `post_save` and `post_delete` signals invalidate both caches after ordinary `FuelStation` and `FuelStationLocationCandidate` writes.
 
-Important implementation detail: Django `bulk_create()` and `QuerySet.update()` do not call each model's `save()` method and do not emit the usual per-instance save signals. The CSV import command deletes existing station rows before bulk-creating replacements, so its delete phase invalidates caches. The OSM candidate import utility bulk-creates candidates without a corresponding explicit cache invalidation. If that utility is run after caches have been populated, stale station snapshots or route projections can remain until they are cleared.
+Django bulk operations such as `bulk_create()` bypass those model signals. The application therefore exposes `invalidate_station_caches()` in `services/cache_invalidation.py`. Both data-import workflows call it explicitly after their bulk writes commit:
 
-A robust follow-up is to centralize cache invalidation in an explicit service and call it after every bulk data import, and to version the station signature from the actual candidate dataset. Do not rely on model signals alone for bulk data workflows.
+- `import_fuel_stations` invalidates after replacing assessment station rows.
+- `import_osm_candidates.py` invalidates after importing new OSM candidates.
 
-## Offline OSM preparation utilities
+This ensures a subsequent API request rebuilds the eligible station snapshot and route projections from the current database contents.
 
-The scripts in `fuel_optimizer/services/` are data-preparation tools, not part of the API request path. They use local input/output paths and constants rather than a unified command-line configuration.
+## Offline OSM preparation
 
-The current OSM candidate importer expects `data/osm/us_station_candidates_state_filtered.csv`. Check each script's configured paths before running it; intermediate filenames from the matching and state-filtering scripts must be aligned deliberately. The nationwide PBF and generated CSV files are not checked into the repository.
+The scripts under `fuel_optimizer/services/` are offline data-preparation tools, not part of the API request path. The v2 workflow now uses consistent filenames:
+
+1. `match_osm_candidates.py` writes `us_station_candidates_v2.csv`.
+2. `build_osm_confidence_map.py` reads that file and writes `us_review_map_v2.html`.
+3. `filter_osm_candidates_by_state.py` reads the v2 CSV and writes `us_station_candidates_state_filtered.csv`.
+4. `import_osm_candidates.py` imports the state-filtered CSV.
+
+The nationwide PBF, Census shapefile, and generated CSV files are local inputs/outputs and are not checked into Git. See `docs/data-preparation.md` for commands and expected files.
 
 ## Production readiness
 
@@ -98,4 +106,4 @@ The checked-in Django settings are for local development:
 - file-based local cache
 - secret key loaded from environment
 
-Before deployment, provide environment-specific settings, set `DEBUG=False`, configure allowed hosts, use a production database and shared cache where appropriate, configure HTTPS/security settings, and run Django's deployment checks. Never use the development server as a production server.
+Before deployment, set `DEBUG=False`, configure allowed hosts, use a production database and suitable shared cache, configure HTTPS/security settings, and run Django's deployment checklist. Do not use Django's development server in production.

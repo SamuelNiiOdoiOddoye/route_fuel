@@ -160,11 +160,7 @@ This command rebuilds the `FuelStation` table from the CSV. **It deletes the exi
 
 A fresh clone does not include the nationwide OSM PBF extract, generated candidate CSVs, or a pre-populated database. Importing the assessment CSV alone is not enough to provide mapped fuel stops.
 
-The OSM scripts under `fuel_optimizer/services/` are offline data-preparation utilities. They expect large input files under `data/osm/` and use paths/constants defined in the scripts. The candidate importer currently expects:
-
-`data/osm/us_station_candidates_state_filtered.csv`
-
-Review [the data-preparation guide](docs/data-preparation.md) before running these scripts. It describes the required inputs, the intended review workflow, and the important cache/import caveats. Do not assume that running the scripts without checking their configured input/output paths forms a fully automated pipeline.
+The OSM scripts under `fuel_optimizer/services/` are offline data-preparation utilities. They expect the nationwide PBF extract and Census state-boundary shapefile under `data/osm/`. Run the extractors, matcher, state filter, and importer in the order documented in [the data-preparation guide](docs/data-preparation.md). The v2 matcher output, state-filter input, and Django importer input now use consistent filenames.
 
 ### 8. Start the server
 
@@ -312,6 +308,7 @@ route_fuel/
 │   │   ├── geocoding.py         # Geoapify address lookup
 │   │   ├── geoapify.py          # Geoapify driving-route adapter
 │   │   ├── station_data.py      # Eligible priced-station snapshot
+│   │   ├── cache_invalidation.py # Shared invalidation for bulk imports
 │   │   ├── route_geometry.py    # Project station coordinates onto route
 │   │   ├── fuel_calculator.py   # Fuel, MPG, range and reserve calculations
 │   │   ├── stop_optimizer.py    # Optimizer orchestration
@@ -321,7 +318,10 @@ route_fuel/
 │   │   ├── stop_alternatives.py
 │   │   ├── route_costs.py
 │   │   ├── route_map.py
-│   │   └── route_response.py
+│   │   ├── route_response.py
+│   │   ├── match_osm_candidates.py
+│   │   ├── filter_osm_candidates_by_state.py
+│   │   └── import_osm_candidates.py
 │   └── test_*.py / tests.py     # Automated tests
 ├── data/osm/                   # Local OSM source/preparation files (not included)
 ├── fuel-prices-for-be-assessment.csv
@@ -339,14 +339,14 @@ The project uses several distinct caches:
 | --- | --- | --- |
 | Geocoding results | Django cache backend | 24 hours |
 | Driving-route results | Django cache backend | 6 hours |
-| Eligible station snapshot | `StationDatasetCache` database model | Until station/candidate save/delete signals invalidate it |
-| Station projections for a route | `RouteStationPositionCache` database model | Until station/candidate save/delete signals invalidate it |
+| Eligible station snapshot | `StationDatasetCache` database model | Invalidated by station/candidate signals and explicitly after bulk imports |
+| Station projections for a route | `RouteStationPositionCache` database model | Invalidated by station/candidate signals and explicitly after bulk imports |
 
 The configured Django cache backend is file-based and writes under `.django_cache/`. The per-entry geocoding and route timeouts override the backend's default timeout. This means successful address and route lookups can survive a server restart on the same machine.
 
 The station snapshot and route-position caches are stored in the database. They avoid rebuilding the station list and re-projecting every candidate on every request.
 
-**Bulk operations do not emit Django model save signals.** The CSV importer deletes old station rows (which triggers delete signals) and then bulk-creates new rows. The OSM candidate import utility uses `bulk_create`, which does not trigger the cache-invalidation signals. If candidate data is bulk-imported after the station snapshot has already been built, the caches may need to be cleared/rebuilt before the new candidates appear. See [the data-preparation guide](docs/data-preparation.md).
+**Bulk operations do not emit Django model save signals.** Both import workflows therefore call the shared `invalidate_station_caches()` service after their bulk writes commit. The assessment CSV importer also suppresses per-row delete-signal invalidation while replacing thousands of records, then clears the caches once. See [the data-preparation guide](docs/data-preparation.md).
 
 ## Tests
 
