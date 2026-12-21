@@ -11,9 +11,6 @@ FUEL_COMPARISON_TOLERANCE = 1e-9
 # Fuel purchases are reported to two decimal places.
 PURCHASE_PRECISION = Decimal("0.01")
 
-# Bound combinatorial search work for predictable request latency.
-MAX_PLAN_COMBINATIONS = 50000
-
 # Return a concise set of backups rather than overwhelming the API response.
 MAX_ALTERNATIVES_PER_STOP = 5
 
