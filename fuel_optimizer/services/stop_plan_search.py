@@ -16,27 +16,42 @@ def _unrank_combination_indices(
     selection_count: int,
     rank: int,
 ) -> tuple[int, ...]:
-    """Return one lexicographically ranked combination without enumerating prior ones."""
+    """Return one lexicographically ranked combination efficiently."""
     indices = []
     next_index = 0
 
     for position in range(selection_count):
         remaining = selection_count - position - 1
         last_candidate = item_count - remaining - 1
+        combinations_from_start = comb(
+            item_count - next_index,
+            remaining + 1,
+        )
 
-        for candidate in range(next_index, last_candidate + 1):
-            combinations_in_block = comb(
-                item_count - candidate - 1,
-                remaining,
+        # Binary-search the candidate whose lexicographic block contains rank.
+        low = next_index
+        high = last_candidate
+        while low < high:
+            middle = (low + high) // 2
+            combinations_through_middle = (
+                combinations_from_start
+                - comb(item_count - middle - 1, remaining + 1)
             )
-            if rank < combinations_in_block:
-                indices.append(candidate)
-                next_index = candidate + 1
-                break
-            rank -= combinations_in_block
+            if rank < combinations_through_middle:
+                high = middle
+            else:
+                low = middle + 1
+
+        candidate = low
+        combinations_before_candidate = (
+            combinations_from_start
+            - comb(item_count - candidate, remaining + 1)
+        )
+        rank -= combinations_before_candidate
+        indices.append(candidate)
+        next_index = candidate + 1
 
     return tuple(indices)
-
 
 def _iter_bounded_combinations(
     stations: list[dict[str, Any]],
