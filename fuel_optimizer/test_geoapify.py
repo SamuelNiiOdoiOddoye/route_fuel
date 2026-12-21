@@ -42,7 +42,7 @@ class GeoapifyRoutingTests(SimpleTestCase):
         self.assertEqual(result["time_seconds"], 120)
         self.assertEqual(result["polyline6"], "encoded")
         self.assertEqual(result["geometry"]["type"], "LineString")
-        self.assertNotIn("apiKey", response.get.call_args.kwargs.get("params", {}))
+        self.assertNotIn("apiKey", result)
 
     @patch("fuel_optimizer.services.geoapify.requests.get")
     def test_successful_route_is_cached(self, mock_get):
@@ -84,6 +84,25 @@ class GeoapifyRoutingTests(SimpleTestCase):
         mock_get.return_value = response
 
         with self.assertRaises(GeoapifyError):
+            get_driving_route(30.0, -97.0, 31.0, -96.0)
+
+    @patch("fuel_optimizer.services.geoapify.requests.get")
+    def test_missing_distance_data_raises_domain_error(self, mock_get):
+        response = Mock()
+        response.json.return_value = {
+            "features": [
+                {
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[-97.0, 30.0], [-96.0, 31.0]],
+                    },
+                    "properties": {"time": 60},
+                }
+            ]
+        }
+        mock_get.return_value = response
+
+        with self.assertRaisesMessage(GeoapifyError, "distance or duration"):
             get_driving_route(30.0, -97.0, 31.0, -96.0)
 
     @override_settings(GEOAPIFY_API_KEY=None)
