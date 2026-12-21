@@ -12,6 +12,142 @@ from fuel_optimizer.services.stop_optimizer_utils import (
 )
 
 
+def _get_alternative_context(
+    *,
+    stop_index: int,
+    planned_stops: list[dict[str, Any]],
+    route_distance_miles: float,
+    current_fuel_gallons: float,
+    destination_reserve_gallons: float,
+) -> dict[str, float]:
+    """Describe the route interval and available fuel for one backup stop."""
+    previous_stop = planned_stops[stop_index - 1] if stop_index else None
+    next_stop = (
+        planned_stops[stop_index + 1]
+        if stop_index + 1 < len(planned_stops)
+        else None
+    )
+
+    return {
+        "previous_route_distance": (
+            previous_stop["route_distance_miles"] if previous_stop else 0.0
+        ),
+        "previous_departure_fuel": (
+            previous_stop["estimated_departure_fuel_gallons"]
+            if previous_stop
+            else current_fuel_gallons
+        ),
+        "next_route_distance": (
+            next_stop["route_distance_miles"]
+            if next_stop
+            else route_distance_miles
+        ),
+        "required_arrival_reserve": (
+            destination_reserve_gallons
+            if next_stop is None
+            else MINIMUM_FUEL_RESERVE_GALLONS
+        ),
+    }
+
+
+def _evaluate_alternative(
+    *,
+    station: dict[str, Any],
+    planned_station_id: int,
+    context: dict[str, float],
+    tank_capacity_gallons: float,
+    lower_mpg: float,
+) -> dict[str, Any] | None:
+    """Return a backup station only when both adjacent legs are fuel-safe."""
+    if station.get("station_id") == planned_station_id:
+        return None
+
+    station_distance = station["route_distance_miles"]
+    previous_distance = context["previous_route_distance"]
+    next_distance = context["next_route_distance"]
+
+    # A backup must preserve the planned order of stops.
+    if not previous_distance < station_distance < next_distance:
+        return None
+
+    distance_from_previous = station_distance - previous_distance
+    arrival_fuel = (
+        context["previous_departure_fuel"]
+        - distance_from_previous / lower_mpg
+    )
+    if (
+        arrival_fuel + FUEL_COMPARISON_TOLERANCE
+        < MINIMUM_FUEL_RESERVE_GALLONS
+    ):
+        return None
+
+    next_leg_distance = next_distance - station_distance
+    required_departure_fuel = (
+        next_leg_distance / lower_mpg
+        + context["required_arrival_reserve"]
+    )
+    if (
+        required_departure_fuel
+        > tank_capacity_gallons + FUEL_COMPARISON_TOLERANCE
+    ):
+        return None
+
+    raw_purchase = max(0.0, required_departure_fuel - arrival_fuel)
+    if raw_purchase <= FUEL_COMPARISON_TOLERANCE:
+        return None
+
+    purchase_quantity = round_purchase_up(raw_purchase)
+    available_tank_space = tank_capacity_gallons - arrival_fuel
+    if (
+        purchase_quantity
+        > available_tank_space + FUEL_COMPARISON_TOLERANCE
+    ):
+        return None
+
+    return {
+        "station_id": station.get("station_id"),
+        "name": station.get("name"),
+        "address": station.get("address"),
+        "latitude": station.get("latitude"),
+        "longitude": station.get("longitude"),
+        "city": station.get("city"),
+        "state": station.get("state"),
+        "retail_price": round(station["_price"], 4),
+        "route_distance_miles": round(station_distance, 2),
+        "distance_from_previous_stop_miles": round(
+            distance_from_previous,
+            2,
+        ),
+        "estimated_arrival_fuel_gallons": round(arrival_fuel, 2),
+        "recommended_purchase_gallons": purchase_quantity,
+    }
+
+
+def _find_alternatives_for_stop(
+    *,
+    planned_stop: dict[str, Any],
+    stations: list[dict[str, Any]],
+    context: dict[str, float],
+    tank_capacity_gallons: float,
+    lower_mpg: float,
+) -> list[dict[str, Any]]:
+    """Collect, rank, and limit safe replacements for one planned stop."""
+    alternatives = []
+    for station in stations:
+        alternative = _evaluate_alternative(
+            station=station,
+            planned_station_id=planned_stop["station_id"],
+            context=context,
+            tank_capacity_gallons=tank_capacity_gallons,
+            lower_mpg=lower_mpg,
+        )
+        if alternative is not None:
+            alternatives.append(alternative)
+
+    alternatives.sort(key=lambda item: item["retail_price"])
+    return alternatives[:MAX_ALTERNATIVES_PER_STOP]
+
+
 def build_alternatives(
     planned_stops: list[dict[str, Any]],
     stations: list[dict[str, Any]],
@@ -21,146 +157,27 @@ def build_alternatives(
     lower_mpg: float,
     destination_reserve_gallons: float,
 ) -> list[dict[str, Any]]:
-    """Find safe alternative stations for each planned stop."""
-
+    """Build safe backup-station lists, one list for each planned stop."""
     results = []
-
     for index, planned_stop in enumerate(planned_stops):
-        previous_route_distance = (
-            0.0
-            if index == 0
-            else planned_stops[index - 1]["route_distance_miles"]
+        context = _get_alternative_context(
+            stop_index=index,
+            planned_stops=planned_stops,
+            route_distance_miles=route_distance_miles,
+            current_fuel_gallons=current_fuel_gallons,
+            destination_reserve_gallons=destination_reserve_gallons,
         )
-
-        previous_departure_fuel = (
-            current_fuel_gallons
-            if index == 0
-            else planned_stops[index - 1][
-                "estimated_departure_fuel_gallons"
-            ]
+        alternatives = _find_alternatives_for_stop(
+            planned_stop=planned_stop,
+            stations=stations,
+            context=context,
+            tank_capacity_gallons=tank_capacity_gallons,
+            lower_mpg=lower_mpg,
         )
-
-        next_route_distance = (
-            planned_stops[index + 1]["route_distance_miles"]
-            if index + 1 < len(planned_stops)
-            else route_distance_miles
-        )
-
-        alternatives = []
-
-        for station in stations:
-            if station.get("station_id") == planned_stop["station_id"]:
-                continue
-
-            station_distance = station["route_distance_miles"]
-
-            if not (
-                previous_route_distance
-                < station_distance
-                < next_route_distance
-            ):
-                continue
-
-            distance_to_alternative = (
-                station_distance - previous_route_distance
-            )
-
-            fuel_needed_to_alternative = (
-                distance_to_alternative / lower_mpg
-            )
-
-            arrival_fuel = (
-                previous_departure_fuel
-                - fuel_needed_to_alternative
-            )
-
-            if (
-                arrival_fuel + FUEL_COMPARISON_TOLERANCE
-                < MINIMUM_FUEL_RESERVE_GALLONS
-            ):
-                continue
-
-            next_leg_distance = (
-                next_route_distance - station_distance
-            )
-
-            required_arrival_reserve = (
-                destination_reserve_gallons
-                if index == len(planned_stops) - 1
-                else MINIMUM_FUEL_RESERVE_GALLONS
-            )
-
-            required_departure_fuel = (
-                next_leg_distance / lower_mpg
-                + required_arrival_reserve
-            )
-
-            if (
-                required_departure_fuel
-                > tank_capacity_gallons + FUEL_COMPARISON_TOLERANCE
-            ):
-                continue
-
-            raw_purchase_quantity = max(
-                0.0,
-                required_departure_fuel - arrival_fuel,
-            )
-
-            if raw_purchase_quantity <= FUEL_COMPARISON_TOLERANCE:
-                continue
-
-            purchase_quantity = round_purchase_up(
-                raw_purchase_quantity
-            )
-
-            if (
-                purchase_quantity
-                > tank_capacity_gallons
-                - arrival_fuel
-                + FUEL_COMPARISON_TOLERANCE
-            ):
-                continue
-
-            alternatives.append(
-                {
-                    "station_id": station.get("station_id"),
-                    "name": station.get("name"),
-                    "address": station.get("address"),
-                    "latitude": station.get("latitude"),
-                    "longitude": station.get("longitude"),
-                    "city": station.get("city"),
-                    "state": station.get("state"),
-                    "retail_price": round(station["_price"], 4),
-                    "route_distance_miles": round(
-                        station_distance,
-                        2,
-                    ),
-                    "distance_from_previous_stop_miles": round(
-                        distance_to_alternative,
-                        2,
-                    ),
-                    "estimated_arrival_fuel_gallons": round(
-                        arrival_fuel,
-                        2,
-                    ),
-                    "recommended_purchase_gallons": purchase_quantity,
-                }
-            )
-
-        alternatives.sort(
-            key=lambda item: item["retail_price"]
-        )
-
         results.append(
             {
                 "planned_station_id": planned_stop["station_id"],
-                "alternatives": alternatives[
-                    :MAX_ALTERNATIVES_PER_STOP
-                ],
+                "alternatives": alternatives,
             }
         )
-
     return results
-
-
-
