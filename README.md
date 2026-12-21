@@ -192,6 +192,54 @@ When a target count is supplied, it is treated as a target. If infeasible, a nea
 
 The optimizer enforces at least one US gallon of reserve. A higher requested destination reserve takes precedence. Purchase quantities are rounded upward to hundredths of a gallon.
 
+## Application Structure
+
+The backend is organized by responsibility so route orchestration, external
+integrations, domain calculations, and response formatting can be tested
+independently.
+
+| Module | Responsibility |
+| --- | --- |
+| `views.py` | HTTP request/response handling |
+| `serializers.py` | Request validation and dependent defaults |
+| `services/route_planner.py` | Coordinates the route-planning workflow |
+| `services/geocoding.py` | Geoapify address lookup, validation, and cache |
+| `services/geoapify.py` | Geoapify routing and optional Places adapter |
+| `services/route_geometry.py` | Projects station coordinates onto route geometry |
+| `services/station_data.py` | Loads CSV-priced stations and eligible OSM locations |
+| `services/fuel_calculator.py` | Fuel, range, MPG, and distance calculations |
+| `services/stop_optimizer_validation.py` | Validates and normalizes optimizer inputs |
+| `services/stop_plan_evaluation.py` | Validates stations and evaluates one proposed stop sequence |
+| `services/stop_plan_search.py` | Searches and ranks feasible stop combinations |
+| `services/stop_alternatives.py` | Evaluates backup station reachability |
+| `services/stop_optimizer_response.py` | Builds feasible and infeasible optimizer responses |
+| `services/route_costs.py` | Estimates consumed-fuel value from assessment prices |
+| `services/route_map.py` | Serializes route and station features as GeoJSON |
+| `services/route_response.py` | Assembles the route-preview response |
+
+Functions should have one clear responsibility. The route planner and stop
+optimizer are orchestration layers; calculations, validation, search,
+integration, and serialization belong in their dedicated modules.
+
+## Automated Tests
+
+Tests use Django's test runner and mock external HTTP requests. The suite
+covers request defaults and validation, fuel calculations, route planning,
+Geoapify/geocoding response handling and caching, station provenance,
+route geometry, stop optimization, backup stations, and response
+serialization.
+
+Run the full suite:
+
+```powershell
+python manage.py check
+python manage.py test
+```
+
+Tests do not require a live Geoapify API key or make real external requests.
+The GitHub Actions workflow runs the Django system check and test suite for
+pull requests targeting `main`.
+
 ## External API Efficiency
 
 - Origin and destination geocoding requests run concurrently.

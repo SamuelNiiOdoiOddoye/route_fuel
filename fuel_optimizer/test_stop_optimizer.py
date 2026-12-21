@@ -17,10 +17,8 @@ The tests cover:
 
 from django.test import SimpleTestCase
 
-from fuel_optimizer.services.stop_optimizer import (
-    optimize_fuel_stops,
-    StopOptimizationError,
-)
+from fuel_optimizer.services.stop_optimizer import optimize_fuel_stops
+from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
 
 
 class StopOptimizerTests(SimpleTestCase):
@@ -113,6 +111,23 @@ class StopOptimizerTests(SimpleTestCase):
         self.assertTrue(result["target_was_met"])
         self.assertGreaterEqual(result["recommended_stop_count"], 1)
         self.assertIn("lowest-cost", result["message"])
+
+    def test_automatic_planning_uses_zero_stops_when_safe(self):
+        """A safe direct trip should not add an unnecessary fuel purchase."""
+
+        result = self.optimize(
+            stations=[],
+            route_distance_miles=196.0,
+            current_fuel_gallons=10.0,
+            target_stop_count=None,
+            station_price_preference="cheapest",
+        )
+
+        self.assertTrue(result["feasible"])
+        self.assertEqual(result["recommended_stop_count"], 0)
+        self.assertTrue(result["target_was_met"])
+        self.assertEqual(result["summary"]["estimated_fuel_cost"], 0.0)
+        self.assertEqual(result["summary"]["total_purchase_gallons"], 0.0)
 
     def test_cheapest_preference_selects_cheaper_stations(self):
         """Cheapest preference should minimize estimated purchase cost."""
@@ -344,6 +359,14 @@ class StopOptimizerTests(SimpleTestCase):
             self.optimize(
                 station_price_preference="random",
             )
+
+    def test_non_finite_route_distance_is_rejected(self):
+        """NaN and infinity must not enter route feasibility calculations."""
+
+        for distance in (float("nan"), float("inf")):
+            with self.subTest(distance=distance):
+                with self.assertRaises(StopOptimizationError):
+                    self.optimize(route_distance_miles=distance)
 
     def test_invalid_stop_count_is_rejected(self):
         """Negative stop counts must be rejected."""
