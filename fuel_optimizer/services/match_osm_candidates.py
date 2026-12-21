@@ -1,4 +1,15 @@
 
+"""
+Generate improved OpenStreetMap fuel-station location candidates.
+
+Important safeguards:
+- Fuel prices are never read or modified by this script.
+- Existing candidate CSV files are never overwritten.
+- OSM features with contradictory state information are rejected.
+- One OSM feature can be assigned to only one dataset station.
+- Strong-looking matches still require manual verification.
+"""
+
 import csv
 import html
 import json
@@ -10,20 +21,28 @@ from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import Path
 
-# Resolve paths from the Django project root.
+
+# ---------------------------------------------------------------------
+# Project paths and matching configuration
+# ---------------------------------------------------------------------
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-# Nationwide OpenStreetMap datasets.
 OSM_FILE = PROJECT_ROOT / "data" / "osm" / "us_fuel_features.csv"
 PLACES_FILE = PROJECT_ROOT / "data" / "osm" / "us_places.csv"
 
-# Nationwide matching outputs.
-OUTPUT_FILE = PROJECT_ROOT / "data" / "osm" / "us_station_candidates.csv"
-MAP_FILE = PROJECT_ROOT / "data" / "osm" / "us_review_map.html"
+# Separate version-two outputs. Existing files remain untouched.
+OUTPUT_FILE = PROJECT_ROOT / "data" / "osm" / "us_station_candidates_v2.csv"
+MAP_FILE = PROJECT_ROOT / "data" / "osm" / "us_review_map_v2.html"
 
 TOP_CANDIDATES = 5
 SEARCH_RADIUS_KM = 30
 GRID_SIZE = 0.25
+
+# These are ranking thresholds, not probabilities.
+STRONG_NAME_THRESHOLD = 0.85
+SUPPORTING_NAME_THRESHOLD = 0.70
+SUPPORTING_ADDRESS_THRESHOLD = 0.35
 
 CSV_FIELDS = [
     "station_id",
@@ -38,18 +57,24 @@ CSV_FIELDS = [
     "osm_operator",
     "osm_address",
     "osm_city",
+    "osm_state",
+    "osm_postcode",
+    "coordinate_method",
     "latitude",
     "longitude",
     "distance_from_town_km",
     "name_score",
     "address_score",
+    "city_score",
     "geographic_score",
     "total_score",
+    "match_classification",
+    "match_evidence",
     "rank",
     "review_status",
 ]
 
-# Convert full state names to abbreviations when OSM supplies full names.
+
 STATE_NAMES = {
     "alabama": "AL", "alaska": "AK", "arizona": "AZ",
     "arkansas": "AR", "california": "CA", "colorado": "CO",
@@ -72,21 +97,29 @@ STATE_NAMES = {
 }
 
 
+# ---------------------------------------------------------------------
+# Text normalization and comparison
+# ---------------------------------------------------------------------
+
 def normalize(value):
-    """Normalize text for comparison."""
-    value = (value or "").lower().replace("&", " and ")
+    """Normalize text for reliable comparison."""
+    value = str(value or "").lower().replace("&", " and ")
     value = re.sub(r"[^a-z0-9]+", " ", value)
     return " ".join(value.split())
 
 
 def normalize_state(value):
-    """Normalize a state name or abbreviation."""
-    value = normalize(value)
-    return STATE_NAMES.get(value, value.upper() if len(value) == 2 else value)
+    """Convert full US state names to their two-letter codes."""
+    normalized = normalize(value)
+
+    return STATE_NAMES.get(
+        normalized,
+        normalized.upper() if len(normalized) == 2 else normalized,
+    )
 
 
 def similarity(first, second):
-    """Return a text similarity score between zero and one."""
+    """Compare two text values using sequence similarity."""
     first = normalize(first)
     second = normalize(second)
 
@@ -94,6 +127,66 @@ def similarity(first, second):
         return 0.0
 
     return SequenceMatcher(None, first, second).ratio()
+
+
+def address_similarity(first, second):
+    """
+    Compare address text while also checking shared road identifiers.
+
+    This helps compare highway-oriented dataset addresses with
+    differently formatted OSM street addresses.
+    """
+    first_normalized = normalize(first)
+    second_normalized = normalize(second)
+
+    if not first_normalized or not second_normalized:
+        return 0.0
+
+    sequence_score = SequenceMatcher(
+        None,
+        first_normalized,
+        second_normalized,
+    ).ratio()
+
+    first_tokens = set(first_normalized.split())
+    second_tokens = set(second_normalized.split())
+
+    union = first_tokens | second_tokens
+    token_score = (
+        len(first_tokens & second_tokens) / len(union)
+        if union
+        else 0.0
+    )
+
+    # Preserve road identifiers such as I-44, US-69 and SR-85.
+    route_pattern = re.compile(
+        r"\b(?:i|us|sr|state route|highway|hwy|cr|county road)\s*\d+[a-z]?\b"
+    )
+
+    first_routes = set(route_pattern.findall(first_normalized))
+    second_routes = set(route_pattern.findall(second_normalized))
+
+    route_score = 0.0
+
+    if first_routes and second_routes:
+        route_score = (
+            len(first_routes & second_routes)
+            / len(first_routes | second_routes)
+        )
+
+    return max(
+        sequence_score,
+        token_score,
+        route_score,
+    )
+
+
+def grid_key(latitude, longitude):
+    """Return the geographic grid cell containing a coordinate."""
+    return (
+        math.floor(latitude / GRID_SIZE),
+        math.floor(longitude / GRID_SIZE),
+    )
 
 
 def distance_km(lat1, lon1, lat2, lon2):
@@ -116,83 +209,214 @@ def distance_km(lat1, lon1, lat2, lon2):
     return radius * 2 * math.asin(math.sqrt(a))
 
 
-def grid_key(latitude, longitude):
-    """Assign coordinates to a geographic search grid."""
-    return (
-        math.floor(latitude / GRID_SIZE),
-        math.floor(longitude / GRID_SIZE),
-    )
-
-
 def load_csv(path):
-    """Load a CSV file into memory."""
+    """Load a CSV file and fail clearly if it is missing."""
     if not path.exists():
         raise FileNotFoundError(f"Required file not found: {path}")
 
-    with path.open(encoding="utf-8", newline="") as file:
+    with path.open(encoding="utf-8-sig", newline="") as file:
         return list(csv.DictReader(file))
 
+
+# ---------------------------------------------------------------------
+# Candidate scoring
+# ---------------------------------------------------------------------
+
+def score_candidate(station, feature, distance):
+    """
+    Calculate a transparent heuristic ranking score.
+
+    A score is NOT a probability of a correct match.
+    """
+
+    station_state = normalize_state(station.state)
+    feature_state = normalize_state(feature.get("state", ""))
+
+    # Contradictory state information is a hard rejection.
+    if feature_state and feature_state != station_state:
+        return None
+
+    station_city = normalize(station.city)
+    feature_city = normalize(feature.get("city", ""))
+
+    # Compare the station name against available OSM identity fields.
+    name_score = max(
+        similarity(station.name, feature.get(field, ""))
+        for field in ("name", "brand", "operator")
+    )
+
+    address_score = address_similarity(
+        station.address,
+        feature.get("address", ""),
+    )
+
+    city_score = 0.0
+
+    if station_city and feature_city:
+        city_score = (
+            1.0 if station_city == feature_city
+            else similarity(station_city, feature_city)
+        )
+
+    geographic_score = max(
+        0.0,
+        1.0 - distance / SEARCH_RADIUS_KM,
+    )
+
+    # City and address are useful supporting evidence.
+    # Distance is deliberately given a smaller contribution.
+    total_score = (
+        name_score * 0.45
+        + address_score * 0.25
+        + city_score * 0.20
+        + geographic_score * 0.10
+    )
+
+    evidence = []
+
+    if name_score >= STRONG_NAME_THRESHOLD:
+        evidence.append("strong_name_similarity")
+    elif name_score >= SUPPORTING_NAME_THRESHOLD:
+        evidence.append("partial_name_similarity")
+
+    if address_score >= SUPPORTING_ADDRESS_THRESHOLD:
+        evidence.append("address_similarity")
+
+    if city_score == 1.0:
+        evidence.append("exact_city_match")
+    elif city_score > 0:
+        evidence.append("partial_city_similarity")
+
+    if feature_state:
+        evidence.append("state_matches")
+    else:
+        evidence.append("osm_state_missing")
+
+    if feature.get("postcode"):
+        evidence.append("osm_postcode_available")
+
+    if feature.get("coordinate_method") == "exact_osm_node":
+        evidence.append("exact_osm_node_coordinates")
+
+    # A classification is a review priority, never an approval.
+    if (
+        name_score >= STRONG_NAME_THRESHOLD
+        and city_score == 1.0
+        and feature_state == station_state
+    ):
+        classification = "STRONG_CANDIDATE"
+
+    elif (
+        name_score >= SUPPORTING_NAME_THRESHOLD
+        and address_score >= SUPPORTING_ADDRESS_THRESHOLD
+        and city_score >= 0.8
+    ):
+        classification = "REVIEW_REQUIRED"
+
+    else:
+        classification = "WEAK_CANDIDATE"
+
+    return {
+        "name_score": round(name_score, 4),
+        "address_score": round(address_score, 4),
+        "city_score": round(city_score, 4),
+        "geographic_score": round(geographic_score, 4),
+        "total_score": round(total_score, 4),
+        "match_classification": classification,
+        "match_evidence": ";".join(evidence),
+    }
+
+
+# ---------------------------------------------------------------------
+# Candidate generation
+# ---------------------------------------------------------------------
 
 def main():
     print("Loading nationwide OSM fuel features...")
     features = load_csv(OSM_FILE)
 
-    print(f"Fuel features loaded: {len(features)}")
-    print("Loading nationwide settlements...")
+    print("Fuel features loaded:", len(features))
+
+    print("Loading nationwide settlement references...")
     places = load_csv(PLACES_FILE)
 
-    print(f"Settlements loaded: {len(places)}")
+    print("Settlements loaded:", len(places))
 
-    # Set up Django so we can read the existing station database.
+    # Initialize Django to read the assessment station records.
     sys.path.insert(0, str(PROJECT_ROOT))
-    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "route_fuel.settings")
+    os.environ.setdefault(
+        "DJANGO_SETTINGS_MODULE",
+        "route_fuel.settings",
+    )
 
     import django
     django.setup()
 
     from fuel_optimizer.models import FuelStation
 
-    stations = list(FuelStation.objects.all().order_by("state", "city", "name"))
+    stations = list(
+        FuelStation.objects.all().order_by(
+            "state",
+            "city",
+            "name",
+        )
+    )
 
-    print(f"Database stations loaded: {len(stations)}")
+    print("Database stations loaded:", len(stations))
 
-    # Index OSM fuel features by geographic grid cell.
+    # Index fuel features by geographic grid and normalized city.
     feature_grid = defaultdict(list)
     feature_city_index = defaultdict(list)
 
     for feature in features:
-        latitude = float(feature["latitude"])
-        longitude = float(feature["longitude"])
+        try:
+            latitude = float(feature["latitude"])
+            longitude = float(feature["longitude"])
 
-        feature_grid[grid_key(latitude, longitude)].append(feature)
+            if not (
+                -90 <= latitude <= 90
+                and -180 <= longitude <= 180
+            ):
+                continue
 
-        city = normalize(feature.get("city", ""))
-        if city:
-            feature_city_index[city].append(feature)
+            feature_grid[
+                grid_key(latitude, longitude)
+            ].append(feature)
 
-    # Index settlements by normalized city name.
+            city = normalize(feature.get("city", ""))
+
+            if city:
+                feature_city_index[city].append(feature)
+
+        except (TypeError, ValueError, KeyError):
+            continue
+
+    # Index settlements by city and compatible state.
     place_index = defaultdict(list)
 
     for place in places:
-        name = normalize(place.get("name", ""))
-        if name:
-            place_index[name].append(place)
+        city = normalize(place.get("name", ""))
 
-    results = []
-    map_markers = []
+        if city:
+            place_index[city].append(place)
+
+    # Store all possible station-to-OSM matches before assigning
+    # an OSM feature to a single assessment station.
+    all_matches = []
+
+    rejected_state_count = 0
 
     for station_number, station in enumerate(stations, start=1):
         city_key = normalize(station.city)
         station_state = normalize_state(station.state)
 
-        matching_places = place_index.get(city_key, [])
-
-        # Use state information only when the OSM settlement actually
-        # provides it. Missing state tags are not treated as proof.
         matching_places = [
-            place for place in matching_places
-            if not place.get("state")
-            or normalize_state(place["state"]) == station_state
+            place
+            for place in place_index.get(city_key, [])
+            if (
+                not place.get("state")
+                or normalize_state(place["state"]) == station_state
+            )
         ]
 
         nearby_features = {}
@@ -202,10 +426,11 @@ def main():
             town_lat = float(place["latitude"])
             town_lon = float(place["longitude"])
 
-            center_x, center_y = grid_key(town_lat, town_lon)
+            center_x, center_y = grid_key(
+                town_lat,
+                town_lon,
+            )
 
-            # Search enough cells to cover the radius, including
-            # longitude expansion at higher US latitudes.
             for x_offset in range(-2, 3):
                 for y_offset in range(-4, 5):
                     cell = (
@@ -232,38 +457,55 @@ def main():
                             feature["osm_id"],
                         )
 
-                        # Keep the closest matching settlement reference.
                         if (
                             key not in nearby_features
                             or distance < nearby_features[key][1]
                         ):
-                            nearby_features[key] = (feature, distance)
+                            nearby_features[key] = (
+                                feature,
+                                distance,
+                            )
 
-        candidates = []
+        # Include OSM features tagged with the same city.
+        # State contradictions are still rejected during scoring.
+        for feature in feature_city_index.get(city_key, []):
+            key = (
+                feature["osm_type"],
+                feature["osm_id"],
+            )
+
+            if key not in nearby_features:
+                nearby_features[key] = (feature, None)
 
         for feature, distance in nearby_features.values():
-            name_score = max(
-                similarity(station.name, feature.get(field, ""))
-                for field in ("name", "brand", "operator")
+            feature_state = normalize_state(
+                feature.get("state", "")
             )
 
-            address_score = similarity(
-                station.address,
-                feature.get("address", ""),
+            if feature_state and feature_state != station_state:
+                rejected_state_count += 1
+                continue
+
+            # A feature without a settlement-distance measurement
+            # receives a neutral geographic contribution.
+            if distance is None:
+                distance_for_score = SEARCH_RADIUS_KM
+                distance_display = ""
+            else:
+                distance_for_score = distance
+                distance_display = round(distance, 2)
+
+            scores = score_candidate(
+                station,
+                feature,
+                distance_for_score,
             )
 
-            geographic_score = max(
-                0.0,
-                1.0 - distance / SEARCH_RADIUS_KM,
-            )
+            if scores is None:
+                rejected_state_count += 1
+                continue
 
-            total_score = (
-                name_score * 0.60
-                + address_score * 0.10
-                + geographic_score * 0.30
-            )
-
-            candidates.append({
+            candidate = {
                 "station_id": station.station_id,
                 "station_name": station.name,
                 "station_address": station.address,
@@ -276,55 +518,73 @@ def main():
                 "osm_operator": feature.get("operator", ""),
                 "osm_address": feature.get("address", ""),
                 "osm_city": feature.get("city", ""),
+                "osm_state": feature.get("state", ""),
+                "osm_postcode": feature.get("postcode", ""),
+                "coordinate_method": feature.get(
+                    "coordinate_method",
+                    "",
+                ),
                 "latitude": feature["latitude"],
                 "longitude": feature["longitude"],
-                "distance_from_town_km": round(distance, 2),
-                "name_score": round(name_score, 4),
-                "address_score": round(address_score, 4),
-                "geographic_score": round(geographic_score, 4),
-                "total_score": round(total_score, 4),
-            })
+                "distance_from_town_km": distance_display,
+                **scores,
+            }
 
-        # Fallback: use OSM city tags if no settlement reference
-        # was available. These candidates have no town-distance score.
-        if not candidates and city_key:
-            for feature in feature_city_index.get(city_key, []):
-                name_score = max(
-                    similarity(station.name, feature.get(field, ""))
-                    for field in ("name", "brand", "operator")
-                )
+            all_matches.append(candidate)
 
-                address_score = similarity(
-                    station.address,
-                    feature.get("address", ""),
-                )
+        if station_number % 500 == 0:
+            print(
+                f"Processed {station_number}/{len(stations)} "
+                "stations..."
+            )
 
-                total_score = (
-                    name_score * 0.80
-                    + address_score * 0.20
-                )
+    print("\nCandidate pairs generated:", len(all_matches))
+    print("Contradictory-state pairs rejected:", rejected_state_count)
 
-                candidates.append({
-                    "station_id": station.station_id,
-                    "station_name": station.name,
-                    "station_address": station.address,
-                    "station_city": station.city,
-                    "station_state": station.state,
-                    "osm_type": feature["osm_type"],
-                    "osm_id": feature["osm_id"],
-                    "osm_name": feature.get("name", ""),
-                    "osm_brand": feature.get("brand", ""),
-                    "osm_operator": feature.get("operator", ""),
-                    "osm_address": feature.get("address", ""),
-                    "osm_city": feature.get("city", ""),
-                    "latitude": feature["latitude"],
-                    "longitude": feature["longitude"],
-                    "distance_from_town_km": "",
-                    "name_score": round(name_score, 4),
-                    "address_score": round(address_score, 4),
-                    "geographic_score": "",
-                    "total_score": round(total_score, 4),
-                })
+    # -----------------------------------------------------------------
+    # Prevent one OSM feature from being assigned to multiple
+    # assessment station records.
+    # -----------------------------------------------------------------
+
+    all_matches.sort(
+        key=lambda item: item["total_score"],
+        reverse=True,
+    )
+
+    assigned_osm_features = set()
+    assigned_matches = []
+
+    for candidate in all_matches:
+        osm_key = (
+            candidate["osm_type"],
+            candidate["osm_id"],
+        )
+
+        if osm_key in assigned_osm_features:
+            continue
+
+        assigned_osm_features.add(osm_key)
+        assigned_matches.append(candidate)
+
+    print(
+        "Unique OSM feature assignments:",
+        len(assigned_matches),
+    )
+
+    # Group the uniquely assigned candidates by assessment station.
+    station_matches = defaultdict(list)
+
+    for candidate in assigned_matches:
+        station_matches[candidate["station_id"]].append(candidate)
+
+    results = []
+    map_markers = []
+
+    for station in stations:
+        candidates = station_matches.get(
+            station.station_id,
+            [],
+        )
 
         candidates.sort(
             key=lambda item: item["total_score"],
@@ -336,11 +596,12 @@ def main():
             start=1,
         ):
             candidate["rank"] = rank
+
+            # No candidate is approved automatically.
             candidate["review_status"] = "REVIEW_REQUIRED"
+
             results.append(candidate)
 
-            # Keep only the highest-ranked candidate per station
-            # on the map to make the nationwide map easier to use.
             if rank == 1:
                 popup = (
                     f"<b>{html.escape(str(station.name))}</b><br>"
@@ -348,7 +609,9 @@ def main():
                     f"{html.escape(str(station.state))}<br>"
                     f"OSM: {html.escape(str(candidate['osm_name'] or candidate['osm_brand'] or 'Unnamed'))}<br>"
                     f"OSM ID: {candidate['osm_type']}/{candidate['osm_id']}<br>"
-                    f"Score: {candidate['total_score']}<br>"
+                    f"Classification: {candidate['match_classification']}<br>"
+                    f"Heuristic score: {candidate['total_score']}<br>"
+                    f"Evidence: {html.escape(candidate['match_evidence'])}<br>"
                     f"<a target='_blank' href='https://www.openstreetmap.org/"
                     f"{candidate['osm_type']}/{candidate['osm_id']}'>"
                     f"Open OSM feature</a>"
@@ -360,30 +623,43 @@ def main():
                     "popup": popup,
                 })
 
-        if station_number % 500 == 0:
-            print(f"Processed {station_number}/{len(stations)} stations...")
+    # -----------------------------------------------------------------
+    # Write a new CSV without changing the original candidate file.
+    # -----------------------------------------------------------------
 
-    # Write all candidate records, including an empty result set safely.
-    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT_FILE.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     with OUTPUT_FILE.open(
         "w",
         encoding="utf-8",
         newline="",
     ) as file:
-        writer = csv.DictWriter(file, fieldnames=CSV_FIELDS)
+        writer = csv.DictWriter(
+            file,
+            fieldnames=CSV_FIELDS,
+        )
+
         writer.writeheader()
         writer.writerows(results)
 
-    # Prepare marker data safely for JavaScript.
-    marker_json = json.dumps(map_markers).replace("</", "<\\/")
+    # -----------------------------------------------------------------
+    # Generate an interactive review map.
+    # -----------------------------------------------------------------
+
+    marker_json = json.dumps(map_markers).replace(
+        "</",
+        "<\\/",
+    )
 
     map_html = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>US Fuel Station Candidate Review</title>
+<title>US Fuel Station Candidate Review V2</title>
 <link rel="stylesheet"
  href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
@@ -397,9 +673,10 @@ html,body,#map{height:100%;margin:0}
 </head>
 <body>
 <div id="info">
-<b>US Fuel Station Candidate Review</b><br>
-One highest-ranked candidate per station.<br>
-All candidates require verification.
+<b>US Fuel Station Candidate Review V2</b><br>
+Unique OSM assignments only.<br>
+All locations require manual verification.<br>
+Scores are ranking values, not probabilities.
 </div>
 <div id="map"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -421,22 +698,35 @@ markers.forEach(item => {
 </body>
 </html>"""
 
-    MAP_FILE.write_text(map_html, encoding="utf-8")
+    MAP_FILE.write_text(
+        map_html,
+        encoding="utf-8",
+    )
 
-    stations_with_candidates = len({
-        item["station_id"] for item in results
-    })
+    stations_with_candidates = len(station_matches)
 
-    print("\nNationwide matching complete.")
-    print(f"Stations processed: {len(stations)}")
-    print(f"Stations with candidates: {stations_with_candidates}")
-    print(f"Stations without candidates: {len(stations) - stations_with_candidates}")
-    print(f"Candidate records: {len(results)}")
-    print(f"Map markers: {len(map_markers)}")
-    print(f"CSV: {OUTPUT_FILE}")
-    print(f"Interactive map: {MAP_FILE}")
-    print("All candidates remain unverified.")
-    print("No database coordinates were changed.")
+    classifications = defaultdict(int)
+
+    for candidate in results:
+        classifications[
+            candidate["match_classification"]
+        ] += 1
+
+    print("\nMATCHING V2 COMPLETE")
+    print("Stations processed:", len(stations))
+    print("Stations with candidates:", stations_with_candidates)
+    print(
+        "Stations without candidates:",
+        len(stations) - stations_with_candidates,
+    )
+    print("Candidate records:", len(results))
+    print("Map markers:", len(map_markers))
+    print("Classification counts:", dict(classifications))
+    print("CSV:", OUTPUT_FILE)
+    print("Interactive map:", MAP_FILE)
+    print("\nAll candidates remain unverified.")
+    print("No database coordinates or fuel prices were changed.")
+    print("The original candidate CSV was not overwritten.")
 
 
 if __name__ == "__main__":
