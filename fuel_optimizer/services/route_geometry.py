@@ -297,6 +297,32 @@ def project_stations_to_route(
             "Route geometry does not contain usable edges."
         )
 
+    # Cheaply discard stations outside the route's expanded bounding box.
+    # Any point within the configured corridor must fall inside this box;
+    # the exact segment projection below remains the final distance check.
+    route_coordinates = [
+        coordinate
+        for sequence in route_segments
+        for coordinate in sequence
+    ]
+    minimum_longitude = min(point[0] for point in route_coordinates)
+    maximum_longitude = max(point[0] for point in route_coordinates)
+    minimum_latitude = min(point[1] for point in route_coordinates)
+    maximum_latitude = max(point[1] for point in route_coordinates)
+    latitude_margin = max_distance_miles / 69.0
+    expanded_max_latitude = min(
+        89.9,
+        max(abs(minimum_latitude), abs(maximum_latitude))
+        + latitude_margin,
+    )
+    longitude_scale = max(
+        0.01,
+        math.cos(math.radians(expanded_max_latitude)),
+    )
+    longitude_margin = (
+        max_distance_miles / (69.172 * longitude_scale)
+    )
+
     positioned_stations: list[dict[str, Any]] = []
 
     for station in stations:
@@ -328,6 +354,16 @@ def project_stations_to_route(
         # Convert validated coordinates to floats for calculations.
         longitude = float(longitude)
         latitude = float(latitude)
+
+        # This filter is deliberately conservative. It cannot remove a
+        # station that is within max_distance_miles of any route segment.
+        if (
+            longitude < minimum_longitude - longitude_margin
+            or longitude > maximum_longitude + longitude_margin
+            or latitude < minimum_latitude - latitude_margin
+            or latitude > maximum_latitude + latitude_margin
+        ):
+            continue
 
         best_match: dict[str, float] | None = None
 
