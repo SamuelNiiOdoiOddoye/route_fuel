@@ -411,10 +411,11 @@ class RoutePlannerTests(SimpleTestCase):
         with (
             patch(
                 "fuel_optimizer.services.route_planner.geocode_address",
-                side_effect=[
-                    self.origin_location,
-                    self.destination_location,
-                ],
+                side_effect=lambda address: (
+                    self.origin_location
+                    if address == ROUTE_INPUTS["origin"]
+                    else self.destination_location
+                ),
             ),
             patch(
                 "fuel_optimizer.services.route_planner.get_driving_route",
