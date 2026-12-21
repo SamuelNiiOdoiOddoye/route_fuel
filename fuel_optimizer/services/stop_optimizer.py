@@ -822,7 +822,7 @@ def optimize_fuel_stops(
     )
 
     message = (
-        f"Automatically selected the lowest-cost feasible plan "
+        f"Automatically selected the lowest-cost feasible plan found by the bounded search "
         f"with {selected_count} fuel stops."
         if target_stop_count is None
         else (
