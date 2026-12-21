@@ -4,8 +4,12 @@ This module coordinates focused services. It does not implement GeoJSON
 serialization, fuel-cost estimation, geocoding, or station-selection rules.
 """
 
+import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+
+from fuel_optimizer.models import RouteStationPositionCache
 
 from fuel_optimizer.services.fuel_calculator import (
     FuelCalculationError,
@@ -60,15 +64,109 @@ def _calculate_route_fuel(
     return mpg_estimates, expected_fuel, conservative_fuel
 
 
+def _build_route_position_cache_keys(
+    route_geometry: dict[str, Any],
+    stations: list[dict[str, Any]],
+) -> tuple[str, str]:
+    """Build stable keys for route geometry and the current station locations."""
+    route_payload = json.dumps(
+        route_geometry,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    station_locations = [
+        (
+            station.get("candidate_id"),
+            station.get("latitude"),
+            station.get("longitude"),
+        )
+        for station in stations
+    ]
+    station_payload = json.dumps(
+        station_locations,
+        separators=(",", ":"),
+    )
+    route_key = hashlib.sha256(route_payload.encode("utf-8")).hexdigest()
+    station_signature = hashlib.sha256(
+        station_payload.encode("utf-8")
+    ).hexdigest()
+    return route_key, station_signature
+
+
 def _position_station_candidates(
     route_geometry: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load priced stations and project eligible coordinates onto the route."""
+    """Reuse saved route projections, calculating them only for a new route."""
     usable_stations = get_usable_fuel_stations()
+    route_key, station_signature = _build_route_position_cache_keys(
+        route_geometry,
+        usable_stations,
+    )
+
+    cached_positions = (
+        RouteStationPositionCache.objects
+        .filter(
+            route_key=route_key,
+            station_signature=station_signature,
+        )
+        .values_list("positions", flat=True)
+        .first()
+    )
+
+    if cached_positions is not None:
+        positions_by_candidate = {
+            item["candidate_id"]: item
+            for item in cached_positions
+        }
+        positioned_stations = []
+
+        for station in usable_stations:
+            position = positions_by_candidate.get(station["candidate_id"])
+            if position is None:
+                continue
+
+            positioned_station = dict(station)
+            positioned_station.update(
+                {
+                    "route_distance_miles": position[
+                        "route_distance_miles"
+                    ],
+                    "distance_from_route_miles": position[
+                        "distance_from_route_miles"
+                    ],
+                }
+            )
+            positioned_stations.append(positioned_station)
+
+        positioned_stations.sort(
+            key=lambda item: item["route_distance_miles"]
+        )
+        return usable_stations, positioned_stations
+
     positioned_stations = project_stations_to_route(
         stations=usable_stations,
         route_geometry=route_geometry,
     )
+
+    saved_positions = [
+        {
+            "candidate_id": station["candidate_id"],
+            "route_distance_miles": station["route_distance_miles"],
+            "distance_from_route_miles": station[
+                "distance_from_route_miles"
+            ],
+        }
+        for station in positioned_stations
+    ]
+
+    RouteStationPositionCache.objects.update_or_create(
+        route_key=route_key,
+        defaults={
+            "station_signature": station_signature,
+            "positions": saved_positions,
+        },
+    )
+
     return usable_stations, positioned_stations
 
 
