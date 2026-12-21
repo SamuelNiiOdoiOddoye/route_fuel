@@ -12,7 +12,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 INPUT_FILE = PROJECT_ROOT / "data" / "osm" / "us_station_candidates_v2.csv"
-OUTPUT_FILE = PROJECT_ROOT / "data" / "osm" / "us_review_map_v2.html"
+OUTPUT_FILE = PROJECT_ROOT / "data" / "osm" / "us_review_map_v2_review.html"
 DISPLAY_THRESHOLD = 0.70
 
 REQUIRED_FIELDS = {
