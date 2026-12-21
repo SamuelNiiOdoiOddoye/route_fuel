@@ -17,8 +17,6 @@ Station coordinates are supplied by the station-data service.
 This module does not retrieve routes, stations, or fuel prices.
 """
 
-import math
-from typing import Any
 
 from fuel_optimizer.services.fuel_calculator import (
     MINIMUM_FUEL_RESERVE_GALLONS,
@@ -27,7 +25,10 @@ from fuel_optimizer.services.fuel_calculator import (
 from fuel_optimizer.services.stop_alternatives import (
     build_alternatives as _build_alternatives,
 )
-from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
+from fuel_optimizer.services.stop_optimizer_utils import (
+    StopOptimizationError,
+    finite_number as _number,
+)
 from fuel_optimizer.services.stop_plan_search import (
     _find_plans,
     find_best_plan,
@@ -49,29 +50,6 @@ VALID_PRICE_PREFERENCES = {
     "no_preference",
 }
 
-
-
-def _number(value: Any, field_name: str) -> float:
-    """Convert a numeric input to a finite float."""
-
-    if isinstance(value, bool):
-        raise StopOptimizationError(
-            f"{field_name} must be a valid number."
-        )
-
-    try:
-        result = float(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise StopOptimizationError(
-            f"{field_name} must be a valid number."
-        ) from exc
-
-    if not math.isfinite(result):
-        raise StopOptimizationError(
-            f"{field_name} must be a finite number."
-        )
-
-    return result
 
 
 def optimize_fuel_stops(
