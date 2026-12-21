@@ -274,7 +274,7 @@ class ExactStopPlanSearchTests(SimpleTestCase):
                 + purchase
                 - (next_distance - previous_distance) / lower_mpg
             )
-            expected_arrival = _normal_arrival_fuel(
+            expected_arrival = normal_intermediate_arrival_fuel(
                 next_distance,
                 current_fuel,
                 lower_mpg,
