@@ -35,6 +35,7 @@ OSM and Geoapify data do not replace or invent assessment fuel prices.
 - Evaluates stop sequences using conservative fuel economy for safety.
 - Enforces a minimum one-US-gallon reserve at intermediate stops and at the destination.
 - Provides alternative stations for planned stops when safe replacements are available.
+- Uses a conservative geographic grid index to reduce route-edge projection work while retaining exact projection and distance checks.
 - Caches successful geocoding, route, station-dataset, and route-positioning results.
 
 ## Technology
@@ -61,7 +62,7 @@ At a high level, a request passes through these stages:
 2. **Resolve addresses.** Geoapify geocodes the origin and destination concurrently. Only US results are requested.
 3. **Get the driving route.** Geoapify returns route geometry, distance, and duration.
 4. **Load priced station candidates.** The application combines each assessment station's CSV price and identity with an eligible OSM candidate location.
-5. **Position stations along the route.** Candidate coordinates are projected onto route geometry. Stations outside the route corridor are excluded.
+5. **Position stations along the route.** A conservative geographic grid index narrows the route segments considered for each candidate. Exact point-to-segment projection and distance checks determine the final route position; stations outside the route corridor are excluded.
 6. **Search for feasible stop plans.** The optimizer checks fuel reachability using the lower MPG estimate, then ranks feasible plans according to the requested preference.
 7. **Build the response.** Route details, fuel estimates, planned stops, alternatives, provenance, and map features are returned.
 
@@ -312,7 +313,7 @@ route_fuel/
 │   │   ├── route_geometry.py    # Project station coordinates onto route
 │   │   ├── fuel_calculator.py   # Fuel, MPG, range and reserve calculations
 │   │   ├── stop_optimizer.py    # Optimizer orchestration
-│   │   ├── stop_plan_search.py  # Bounded combination search and ranking
+│   │   ├── stop_plan_search.py  # Exact dynamic programming over a station DAG
 │   │   ├── stop_plan_evaluation.py
 │   │   ├── stop_optimizer_validation.py
 │   │   ├── stop_alternatives.py
@@ -348,6 +349,20 @@ The station snapshot and route-position caches are stored in the database. They 
 
 **Bulk operations do not emit Django model save signals.** Both import workflows therefore call the shared `invalidate_station_caches()` service after their bulk writes commit. The assessment CSV importer also suppresses per-row delete-signal invalidation while replacing thousands of records, then clears the caches once. See [the data-preparation guide](docs/data-preparation.md).
 
+### Observed local API timings
+
+The following are user-recorded Postman measurements from the development environment. They are illustrative observations, not a performance guarantee or a controlled benchmark. First-request timings depend on provider latency and cache state; subsequent requests benefit from cached geocoding and routing data.
+
+| Route | Distance | First request | Subsequent request |
+| --- | ---: | ---: | ---: |
+| Kirkland, WA → Redmond, WA | 4.27 mi | 1.88 s | 58 ms |
+| Redmond, WA → Bellevue, WA | 7.21 mi | 1.61 s | 58 ms |
+| Tacoma, WA → Seattle, WA | 33.16 mi | 1.79 s | 68 ms |
+| New York, NY → Atlanta, GA | 881.65 mi | 4.45 s | 122 ms |
+| Seattle, WA → Phoenix, AZ | 1,427.90 mi | 5.03 s | 108 ms |
+
+These measurements show the observed behaviour of the tested requests only. They should not be presented as an SLA or as proof that every route will complete within the same time.
+
 ## Tests
 
 Run the Django system check and full automated test suite:
@@ -368,7 +383,7 @@ The GitHub Actions workflow in `.github/workflows/tests.yml` runs the system che
 - The dataset contains one retail-price field per station; prices are not separated by fuel grade.
 - OSM review candidates can be used for mapping before manual verification. Their coordinates may be provisional.
 - OSM ways are represented by an approximate mean of their node vertices during extraction; this is not a true polygon centroid.
-- The stop search is deliberately bounded. If it samples a large combination space, the selected plan is the best plan found in that sample.
+- The optimizer is exact over the route-positioned candidate stations supplied to it and the documented fuel model. This guarantee does not make incomplete station data complete or provisional coordinates accurate.
 - Consumed-fuel cost is a market-price estimate, not a historical receipt value.
 - A backup station is not a complete replacement plan for every downstream stop; recalculate after using one.
 - SQLite is configured by default. Production deployment should use a production-appropriate database, shared cache, secure secret management, HTTPS, restricted hosts, and Django's deployment checklist.
