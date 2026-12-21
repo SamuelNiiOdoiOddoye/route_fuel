@@ -53,7 +53,7 @@ def _find_plans(
     else:
         combinations_to_check = combinations(stations, stop_count)
 
-    feasible_plans = []
+    best_plan = None
 
     for combination_index, selected_stations in enumerate(
         combinations_to_check
@@ -80,14 +80,7 @@ def _find_plans(
             median_price,
         )
 
-        feasible_plans.append(plan)
-
-    feasible_plans.sort(
-        key=lambda plan: plan["preference_score"]
-    )
-
-    return feasible_plans
-
+        # Keep only the current winner. Retaining and sorting tens of\n        # thousands of complete response dictionaries wastes memory and\n        # adds work without changing the selected plan.\n        if (\n            best_plan is None\n            or plan["preference_score"] < best_plan["preference_score"]\n        ):\n            best_plan = plan\n\n    return [best_plan] if best_plan is not None else []\n
 
 
 
