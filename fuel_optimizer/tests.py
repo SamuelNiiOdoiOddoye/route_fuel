@@ -6,9 +6,20 @@ External geocoding and routing services are mocked so tests do not
 depend on network availability or live third-party API responses.
 """
 
+from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
+
+from fuel_optimizer.models import (
+    FuelStation,
+    FuelStationLocationCandidate,
+    RouteStationPositionCache,
+)
+from fuel_optimizer.services.station_data import get_usable_fuel_stations
+from fuel_optimizer.services.route_planner import (
+    _position_station_candidates,
+)
 
 from fuel_optimizer.services.fuel_calculator import (
     FuelCalculationError,
@@ -169,7 +180,7 @@ class RefuellingTests(SimpleTestCase):
             )
 
 
-class RoutePlannerTests(SimpleTestCase):
+class RoutePlannerTests(TestCase):
     """Tests for the integrated route and fuel-stop planning service."""
 
     def setUp(self):
@@ -424,3 +435,127 @@ class RoutePlannerTests(SimpleTestCase):
         ):
             with self.assertRaises(RoutePlanningError):
                 plan_route(**ROUTE_INPUTS)
+
+
+class RouteStationPositionCacheTests(TestCase):
+    """Ensure route station projections are calculated once and then reused."""
+
+    def setUp(self):
+        self.route_geometry = {
+            "type": "LineString",
+            "coordinates": [
+                [-97.0, 35.0],
+                [-96.0, 36.0],
+            ],
+        }
+        self.stations = [
+            {
+                "candidate_id": 101,
+                "station_id": 1,
+                "name": "Cached Station",
+                "latitude": 35.5,
+                "longitude": -96.5,
+                "retail_price": 3.25,
+            }
+        ]
+        self.positioned_station = {
+            **self.stations[0],
+            "route_distance_miles": 50.0,
+            "distance_from_route_miles": 0.2,
+        }
+
+    @patch(
+        "fuel_optimizer.services.route_planner.get_usable_fuel_stations",
+    )
+    @patch(
+        "fuel_optimizer.services.route_planner.project_stations_to_route",
+    )
+    def test_second_request_reuses_saved_station_positions(
+        self,
+        project_stations,
+        get_stations,
+    ):
+        get_stations.return_value = self.stations
+        project_stations.return_value = [self.positioned_station]
+
+        _, first_result = _position_station_candidates(self.route_geometry)
+        _, second_result = _position_station_candidates(self.route_geometry)
+
+        self.assertEqual(first_result, [self.positioned_station])
+        self.assertEqual(second_result, [self.positioned_station])
+        get_stations.assert_called_once()
+        project_stations.assert_called_once()
+        self.assertEqual(RouteStationPositionCache.objects.count(), 1)
+
+    @patch(
+        "fuel_optimizer.services.route_planner.get_usable_fuel_stations",
+    )
+    @patch(
+        "fuel_optimizer.services.route_planner.project_stations_to_route",
+    )
+    def test_changed_station_coordinates_recalculate_positions(
+        self,
+        project_stations,
+        get_stations,
+    ):
+        get_stations.return_value = self.stations
+        project_stations.return_value = [self.positioned_station]
+        _position_station_candidates(self.route_geometry)
+
+        changed_station = {
+            **self.stations[0],
+            "latitude": 35.6,
+        }
+        # Simulate a source-record edit, which invalidates saved projections.
+        RouteStationPositionCache.objects.all().delete()
+        get_stations.return_value = [changed_station]
+        project_stations.return_value = [
+            {
+                **changed_station,
+                "route_distance_miles": 55.0,
+                "distance_from_route_miles": 0.3,
+            }
+        ]
+
+        _position_station_candidates(self.route_geometry)
+
+        self.assertEqual(project_stations.call_count, 2)
+        self.assertEqual(RouteStationPositionCache.objects.count(), 1)
+
+
+
+class StationDatasetCacheTests(TestCase):
+    """Ensure the eligible OSM station dataset is materialized in the DB."""
+
+    def setUp(self):
+        self.station = FuelStation.objects.create(
+            station_id=7001,
+            name="Cached Test Fuel",
+            address="1 Cache Road",
+            city="Austin",
+            state="TX",
+            retail_price=Decimal("3.25000000"),
+        )
+        self.candidate = FuelStationLocationCandidate.objects.create(
+            fuel_station=self.station,
+            location_provider="openstreetmap",
+            external_place_id="node/7001",
+            candidate_name="Cached Test Fuel",
+            latitude=30.2672,
+            longitude=-97.7431,
+            confidence=0.95,
+        )
+
+    def test_reuses_snapshot_until_source_candidate_changes(self):
+        first = get_usable_fuel_stations()
+        second = get_usable_fuel_stations()
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["retail_price"], "3.25000000")
+
+        self.candidate.latitude = 30.3
+        self.candidate.save(update_fields=["latitude"])
+
+        refreshed = get_usable_fuel_stations()
+        self.assertEqual(refreshed[0]["latitude"], 30.3)

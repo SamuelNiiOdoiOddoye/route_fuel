@@ -199,3 +199,31 @@ class FuelStationLocationCandidate(models.Model):
             f"{self.candidate_name or self.external_place_id} "
             f"- {self.fuel_station}"
         )
+
+
+class StationDatasetCache(models.Model):
+    """Persist the eligible priced-station snapshot between API requests."""
+
+    cache_key = models.CharField(max_length=32, primary_key=True, default="osm")
+    stations = models.JSONField(default=list)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class RouteStationPositionCache(models.Model):
+    """Persist station projections for a previously processed route."""
+
+    route_key = models.CharField(max_length=64, primary_key=True)
+    station_signature = models.CharField(max_length=64, default="dataset-v1")
+    positions = models.JSONField(default=list)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["updated_at"],
+                name="fuel_route_cache_updated",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Cached station positions for route {self.route_key[:12]}"

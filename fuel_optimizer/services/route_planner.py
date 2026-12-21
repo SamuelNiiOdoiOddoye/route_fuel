@@ -1,21 +1,20 @@
-
 """Orchestrate route retrieval, station positioning, and fuel-stop planning."""
 
+import hashlib
+import json
 import logging
-from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from fuel_optimizer.models import RouteStationPositionCache
 from fuel_optimizer.services.fuel_calculator import (
     FuelCalculationError,
     calculate_fuel_consumption,
     calculate_mpg_estimates,
     meters_to_miles,
 )
-from fuel_optimizer.services.geocoding import (
-    GeocodingError,
-    geocode_address,
-)
+from fuel_optimizer.services.geocoding import GeocodingError, geocode_address
 from fuel_optimizer.services.geoapify import GeoapifyError, get_driving_route
 from fuel_optimizer.services.route_geometry import (
     RouteGeometryError,
@@ -32,17 +31,6 @@ logger = logging.getLogger(__name__)
 
 class RoutePlanningError(Exception):
     """Raised when a route plan cannot be generated."""
-
-
-def _log_timing(stage: str, started_at: float, **details: Any) -> None:
-    """Log the duration of one route-planning stage."""
-    elapsed = perf_counter() - started_at
-    logger.info(
-        "ROUTE PERFORMANCE | %s | %.3f seconds | %s",
-        stage,
-        elapsed,
-        details,
-    )
 
 
 def _geocode_endpoints(
@@ -63,14 +51,65 @@ def _calculate_route_fuel(
     """Calculate expected and conservative fuel consumption."""
     mpg_estimates = calculate_mpg_estimates(fuel_economy_mpg)
     expected_fuel = calculate_fuel_consumption(
-        distance_miles,
-        mpg_estimates["average_mpg"],
+        distance_miles, mpg_estimates["average_mpg"]
     )
     conservative_fuel = calculate_fuel_consumption(
-        distance_miles,
-        mpg_estimates["lower_mpg"],
+        distance_miles, mpg_estimates["lower_mpg"]
     )
     return mpg_estimates, expected_fuel, conservative_fuel
+
+
+def _route_cache_key(route_geometry: dict[str, Any]) -> str:
+    """Create a stable key for the route geometry alone."""
+    route_payload = json.dumps(
+        route_geometry, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(route_payload.encode("utf-8")).hexdigest()
+
+
+def _position_station_candidates(
+    route_geometry: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load complete saved route data or calculate and persist it once."""
+    route_key = _route_cache_key(route_geometry)
+    cached = (
+        RouteStationPositionCache.objects
+        .filter(route_key=route_key)
+        .values_list("positions", flat=True)
+        .first()
+    )
+
+    # New cache entries store both source stations and route projections.
+    # This means repeat requests do not query, rank, deduplicate, or hash
+    # thousands of OSM candidate rows again.
+    if isinstance(cached, dict):
+        usable = cached.get("usable_stations")
+        positioned = cached.get("positioned_stations")
+        if isinstance(usable, list) and isinstance(positioned, list):
+            logger.info(
+                "route_station_cache=hit usable=%d positioned=%d",
+                len(usable),
+                len(positioned),
+            )
+            return usable, positioned
+
+    logger.info("route_station_cache=miss")
+    usable_stations = get_usable_fuel_stations()
+    positioned_stations = project_stations_to_route(
+        stations=usable_stations,
+        route_geometry=route_geometry,
+    )
+    RouteStationPositionCache.objects.update_or_create(
+        route_key=route_key,
+        defaults={
+            "station_signature": "dataset-v1",
+            "positions": {
+                "usable_stations": usable_stations,
+                "positioned_stations": positioned_stations,
+            },
+        },
+    )
+    return usable_stations, positioned_stations
 
 
 def _create_fuel_stop_plan(
@@ -109,14 +148,15 @@ def plan_route(
 ) -> dict[str, Any]:
     """Generate a route preview and its fuel-stop recommendation."""
     request_started = perf_counter()
-
     try:
         stage_started = perf_counter()
         origin_location, destination_location = _geocode_endpoints(
-            origin,
-            destination,
+            origin, destination
         )
-        _log_timing("geocoding", stage_started)
+        logger.info(
+            "route_preview_timing stage=geocoding duration_ms=%.1f",
+            (perf_counter() - stage_started) * 1000,
+        )
 
         stage_started = perf_counter()
         route = get_driving_route(
@@ -125,44 +165,24 @@ def plan_route(
             end_latitude=destination_location["latitude"],
             end_longitude=destination_location["longitude"],
         )
-        _log_timing(
-            "driving_route",
-            stage_started,
-            geometry_type=route["geometry"].get("type"),
-            route_coordinates=sum(
-                len(segment)
-                for segment in (
-                    [route["geometry"]["coordinates"]]
-                    if route["geometry"].get("type") == "LineString"
-                    else route["geometry"]["coordinates"]
-                )
-            ),
+        logger.info(
+            "route_preview_timing stage=driving_route duration_ms=%.1f",
+            (perf_counter() - stage_started) * 1000,
         )
-
         distance_miles = meters_to_miles(route["distance_meters"])
-
         mpg_estimates, expected_fuel, conservative_fuel = (
             _calculate_route_fuel(distance_miles, fuel_economy_mpg)
         )
-
         stage_started = perf_counter()
-        usable_stations = get_usable_fuel_stations()
-        _log_timing(
-            "load_stations",
-            stage_started,
-            usable_station_count=len(usable_stations),
+        usable_stations, positioned_stations = _position_station_candidates(
+            route["geometry"]
         )
-
-        stage_started = perf_counter()
-        positioned_stations = project_stations_to_route(
-            stations=usable_stations,
-            route_geometry=route["geometry"],
-        )
-        _log_timing(
-            "project_stations",
-            stage_started,
-            input_station_count=len(usable_stations),
-            positioned_station_count=len(positioned_stations),
+        logger.info(
+            "route_preview_timing stage=station_positions duration_ms=%.1f "
+            "usable=%d positioned=%d",
+            (perf_counter() - stage_started) * 1000,
+            len(usable_stations),
+            len(positioned_stations),
         )
 
         stage_started = perf_counter()
@@ -176,11 +196,9 @@ def plan_route(
             target_stop_count=target_stop_count,
             station_price_preference=station_price_preference,
         )
-        _log_timing(
-            "fuel_stop_optimization",
-            stage_started,
-            positioned_station_count=len(positioned_stations),
-            planned_stop_count=len(fuel_stop_plan.get("planned_stops", [])),
+        logger.info(
+            "route_preview_timing stage=stop_optimizer duration_ms=%.1f",
+            (perf_counter() - stage_started) * 1000,
         )
 
         stage_started = perf_counter()
@@ -199,11 +217,15 @@ def plan_route(
             usable_stations=usable_stations,
             fuel_stop_plan=fuel_stop_plan,
         )
-        _log_timing("build_response", stage_started)
-
-        _log_timing("TOTAL_ROUTE_PLANNING", request_started)
+        logger.info(
+            "route_preview_timing stage=response_build duration_ms=%.1f",
+            (perf_counter() - stage_started) * 1000,
+        )
+        logger.info(
+            "route_preview_timing stage=total duration_ms=%.1f",
+            (perf_counter() - request_started) * 1000,
+        )
         return response
-
     except (
         FuelCalculationError,
         GeocodingError,
@@ -211,5 +233,4 @@ def plan_route(
         RouteGeometryError,
         StopOptimizationError,
     ) as exc:
-        _log_timing("FAILED_ROUTE_PLANNING", request_started)
         raise RoutePlanningError(str(exc)) from exc

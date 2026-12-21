@@ -16,6 +16,7 @@ from fuel_optimizer.models import (
     FuelStation,
     FuelStationLocationCandidate,
 )
+from fuel_optimizer.signals import invalidate_station_caches
 
 
 @admin.register(FuelStation)
@@ -212,6 +213,9 @@ class FuelStationLocationCandidateAdmin(admin.ModelAdmin):
                 FuelStationLocationCandidate.CandidateStatus.REJECTED
             )
         )
+
+        if updated:
+            invalidate_station_caches()
 
         self.message_user(
             request,
