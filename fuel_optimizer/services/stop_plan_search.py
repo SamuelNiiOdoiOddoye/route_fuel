@@ -193,7 +193,7 @@ def _initial_labels(
             secondary=0.0,
             tertiary=0.0,
             path=(index,),
-            station_ids=(_station_id_key(station),),
+            station_ids=(str(index),),
         )
 
     return first_arrivals, first_labels
