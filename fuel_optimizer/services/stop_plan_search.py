@@ -348,7 +348,7 @@ def _find_best_exact_count(
         lower_mpg=lower_mpg,
     )
     normal_arrivals = [
-        _normal_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
+        normal_intermediate_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
         for distance in route_distances
     ]
 
@@ -458,7 +458,7 @@ def _find_best_unconstrained(
         lower_mpg=lower_mpg,
     )
     normal_arrivals = [
-        _normal_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
+        normal_intermediate_arrival_fuel(distance, current_fuel_gallons, lower_mpg)
         for distance in route_distances
     ]
 
