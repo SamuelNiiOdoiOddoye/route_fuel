@@ -66,6 +66,9 @@ def _iter_bounded_combinations(
     where a hard limit examined only combinations containing early-route
     stations. Results remain bounded by the supplied limit.
     """
+    if limit <= 0:
+        return
+
     if stop_count == 0:
         yield ()
         return
@@ -127,7 +130,7 @@ def _find_plans(
     preference: str,
     median_price: float,
 ) -> list[dict[str, Any]]:
-    """Find the preferred feasible plan for exactly the requested stop count."""
+    """Find the preferred feasible plan for the requested stop count."""
 
     if stop_count > len(stations):
         return []
