@@ -2,8 +2,8 @@
 """
 Tests for the route preview REST API endpoint.
 
-External route-planning services are mocked so these tests remain
-independent of Geoapify and the fuel-station database.
+The route planner is mocked so these tests do not make external
+Geoapify requests or depend on live fuel-station data.
 """
 
 from unittest.mock import patch
@@ -24,14 +24,14 @@ class RoutePreviewAPITests(SimpleTestCase):
         self.client = APIClient()
 
         self.valid_payload = {
-            "origin": "Austin, TX",
+            "origin": "Oklahoma City, OK",
             "destination": "Dallas, TX",
             "fuel_economy_mpg": 25,
             "tank_capacity_gallons": 15,
             "fuel_type": "regular",
-            "current_fuel_gallons": 4,
+            "current_fuel_gallons": 10,
             "desired_remaining_fuel_gallons": 2,
-            "target_stop_count": 1,
+            "target_stop_count": 2,
             "station_price_preference": "cheapest",
         }
 
@@ -42,8 +42,8 @@ class RoutePreviewAPITests(SimpleTestCase):
             },
             "fuel_stop_plan": {
                 "feasible": True,
-                "target_stop_count": 1,
-                "recommended_stop_count": 1,
+                "target_stop_count": 2,
+                "recommended_stop_count": 2,
                 "target_was_met": True,
                 "planned_stops": [],
                 "alternatives": [],
@@ -52,7 +52,7 @@ class RoutePreviewAPITests(SimpleTestCase):
 
     @patch("fuel_optimizer.views.plan_route")
     def test_valid_request_returns_successful_response(self, mock_plan):
-        """A valid request should return the route-planning result."""
+        """A valid request should return the complete planning response."""
 
         mock_plan.return_value = self.planned_result
 
@@ -75,8 +75,37 @@ class RoutePreviewAPITests(SimpleTestCase):
 
         mock_plan.assert_called_once()
 
-    def test_invalid_request_returns_validation_errors(self):
-        """Invalid input should return HTTP 400 without planning a route."""
+    @patch("fuel_optimizer.views.plan_route")
+    def test_empty_origin_returns_validation_error(self, mock_plan):
+        """An empty origin should be rejected before route planning."""
+
+        invalid_payload = {
+            **self.valid_payload,
+            "origin": "",
+        }
+
+        response = self.client.post(
+            self.endpoint,
+            invalid_payload,
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        response_data = response.json()
+
+        self.assertFalse(response_data["success"])
+        self.assertIn("errors", response_data)
+        self.assertIn("origin", response_data["errors"])
+
+        mock_plan.assert_not_called()
+
+    @patch("fuel_optimizer.views.plan_route")
+    def test_negative_mpg_returns_validation_error(self, mock_plan):
+        """Negative fuel economy should be rejected before planning."""
 
         invalid_payload = {
             **self.valid_payload,
@@ -102,6 +131,8 @@ class RoutePreviewAPITests(SimpleTestCase):
             "fuel_economy_mpg",
             response_data["errors"],
         )
+
+        mock_plan.assert_not_called()
 
     @patch("fuel_optimizer.views.plan_route")
     def test_route_planning_error_returns_bad_gateway(self, mock_plan):
