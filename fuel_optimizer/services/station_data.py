@@ -1,5 +1,6 @@
 """Load and persist the assessment-priced station snapshot."""
 
+import logging
 import math
 from typing import Any
 
@@ -10,6 +11,8 @@ from fuel_optimizer.models import (
     StationDatasetCache,
 )
 
+
+logger = logging.getLogger(__name__)
 
 OSM_PROVIDER = "openstreetmap"
 ELIGIBLE_CANDIDATE_STATUSES = (
@@ -132,8 +135,10 @@ def get_usable_fuel_stations() -> list[dict[str, Any]]:
         .first()
     )
     if cached is not None:
+        logger.info("station_dataset_cache=hit stations=%d", len(cached))
         return cached
 
+    logger.info("station_dataset_cache=miss; rebuilding snapshot")
     stations = _build_usable_station_snapshot()
     StationDatasetCache.objects.update_or_create(
         cache_key="osm",
