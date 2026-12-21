@@ -18,8 +18,6 @@ This module does not retrieve routes, stations, or fuel prices.
 """
 
 import math
-from itertools import combinations
-from statistics import median
 from typing import Any
 
 from fuel_optimizer.services.fuel_calculator import (
@@ -29,10 +27,10 @@ from fuel_optimizer.services.fuel_calculator import (
 from fuel_optimizer.services.stop_alternatives import (
     build_alternatives as _build_alternatives,
 )
-from fuel_optimizer.services.stop_optimizer_utils import (
-    FUEL_COMPARISON_TOLERANCE,
-    MAX_ALTERNATIVES_PER_STOP,
-    StopOptimizationError,
+from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
+from fuel_optimizer.services.stop_plan_search import (
+    _find_plans,
+    find_best_plan,
 )
 from fuel_optimizer.services.stop_plan_evaluation import (
     _evaluate_plan,
@@ -46,10 +44,6 @@ VALID_PRICE_PREFERENCES = {
     "expensive",
     "no_preference",
 }
-
-# Prevent a large candidate set from causing an excessive search.
-MAX_PLAN_COMBINATIONS = 50000
-
 
 
 
@@ -74,85 +68,6 @@ def _number(value: Any, field_name: str) -> float:
         )
 
     return result
-
-
-def _preference_score(
-    plan: dict[str, Any],
-    preference: str,
-    median_price: float,
-) -> float:
-    """Calculate a score for a fuel-safe plan."""
-
-    if preference == "cheapest":
-        return plan["estimated_fuel_cost"]
-
-    if preference == "expensive":
-        return -plan["estimated_fuel_cost"]
-
-    if preference == "moderate":
-        return sum(
-            abs(stop["retail_price"] - median_price)
-            for stop in plan["stops"]
-        )
-
-    return plan["total_detour_miles"]
-
-
-def _find_plans(
-    stations: list[dict[str, Any]],
-    stop_count: int,
-    route_distance_miles: float,
-    current_fuel_gallons: float,
-    tank_capacity_gallons: float,
-    lower_mpg: float,
-    average_mpg: float,
-    destination_reserve_gallons: float,
-    preference: str,
-    median_price: float,
-) -> list[dict[str, Any]]:
-    """Find feasible combinations of exactly the requested stop count."""
-
-    if stop_count == 0:
-        combinations_to_check = [()]
-    elif stop_count > len(stations):
-        return []
-    else:
-        combinations_to_check = combinations(stations, stop_count)
-
-    feasible_plans = []
-
-    for combination_index, selected_stations in enumerate(
-        combinations_to_check
-    ):
-        if combination_index >= MAX_PLAN_COMBINATIONS:
-            break
-
-        plan = _evaluate_plan(
-            selected_stations=selected_stations,
-            route_distance_miles=route_distance_miles,
-            current_fuel_gallons=current_fuel_gallons,
-            tank_capacity_gallons=tank_capacity_gallons,
-            lower_mpg=lower_mpg,
-            average_mpg=average_mpg,
-            destination_reserve_gallons=destination_reserve_gallons,
-        )
-
-        if plan is None:
-            continue
-
-        plan["preference_score"] = _preference_score(
-            plan,
-            preference,
-            median_price,
-        )
-
-        feasible_plans.append(plan)
-
-    feasible_plans.sort(
-        key=lambda plan: plan["preference_score"]
-    )
-
-    return feasible_plans
 
 
 def optimize_fuel_stops(
@@ -261,63 +176,17 @@ def optimize_fuel_stops(
         route_distance,
     )
 
-    if prepared_stations:
-        median_price = median(
-            station["_price"]
-            for station in prepared_stations
-        )
-    else:
-        median_price = 0.0
-
-    maximum_count = min(
-        len(prepared_stations),
-        8,
+    selected_plan, selected_count = find_best_plan(
+        stations=prepared_stations,
+        route_distance_miles=route_distance,
+        current_fuel_gallons=current_fuel,
+        tank_capacity_gallons=tank_capacity,
+        lower_mpg=lower_mpg,
+        average_mpg=average_mpg,
+        destination_reserve_gallons=effective_destination_reserve,
+        target_stop_count=target_stop_count,
+        preference=station_price_preference,
     )
-
-    counts_to_check = (
-        list(range(maximum_count + 1))
-        if target_stop_count is None
-        else sorted(
-            range(maximum_count + 1),
-            key=lambda count: (
-                abs(count - target_stop_count),
-                count,
-            ),
-        )
-    )
-
-    selected_plan = None
-    selected_count = None
-    automatic_candidates = []
-
-    for count in counts_to_check:
-        plans = _find_plans(
-            stations=prepared_stations,
-            stop_count=count,
-            route_distance_miles=route_distance,
-            current_fuel_gallons=current_fuel,
-            tank_capacity_gallons=tank_capacity,
-            lower_mpg=lower_mpg,
-            average_mpg=average_mpg,
-            destination_reserve_gallons=effective_destination_reserve,
-            preference=station_price_preference,
-            median_price=median_price,
-        )
-
-        if plans:
-            if target_stop_count is None:
-                automatic_candidates.append(plans[0])
-            else:
-                selected_plan = plans[0]
-                selected_count = count
-                break
-
-    if target_stop_count is None and automatic_candidates:
-        automatic_candidates.sort(
-            key=lambda plan: plan["preference_score"]
-        )
-        selected_plan = automatic_candidates[0]
-        selected_count = selected_plan["stop_count"]
 
     if selected_plan is None:
         return {
