@@ -76,7 +76,7 @@ def _request_route_payload(
         payload = response.json()
     except requests.HTTPError as exc:
         # Do not include the request URL: Geoapify embeds the API key in it.
-        status_code = exc.response.status_code if exc.response else "unknown"
+        status_code = exc.response.status_code if exc.response is not None else "unknown"
         raise GeoapifyError(
             f"Routing request failed with HTTP status {status_code}."
         ) from exc
@@ -224,7 +224,7 @@ def find_fuel_stations_along_route(
         response.raise_for_status()
         data = response.json()
     except requests.HTTPError as exc:
-        status_code = exc.response.status_code if exc.response else "unknown"
+        status_code = exc.response.status_code if exc.response is not None else "unknown"
         raise GeoapifyError(
             f"Fuel station search failed with HTTP status {status_code}."
         ) from exc

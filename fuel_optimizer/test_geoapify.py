@@ -2,6 +2,8 @@
 
 from unittest.mock import Mock, patch
 
+import requests
+
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
@@ -111,3 +113,13 @@ class GeoapifyRoutingTests(SimpleTestCase):
             with self.assertRaises(GeoapifyError):
                 get_driving_route(30.0, -97.0, 31.0, -96.0)
         mock_get.assert_not_called()
+
+    @patch("fuel_optimizer.services.geoapify.requests.get")
+    def test_http_error_reports_status_code(self, mock_get):
+        # A real Response is falsy for 4xx and 5xx statuses.
+        response = requests.Response()
+        response.status_code = 401
+        mock_get.return_value = response
+
+        with self.assertRaisesMessage(GeoapifyError, "HTTP status 401"):
+            get_driving_route(30.0, -97.0, 31.0, -96.0)

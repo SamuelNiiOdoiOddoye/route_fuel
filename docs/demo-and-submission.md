@@ -55,13 +55,14 @@ Do not imply that a station is independently verified if its candidate status is
 
 ### 5. Explain the optimization guarantees (45–60 seconds)
 
-Describe the route-ordered station graph and exact dynamic programming:
+Describe the route-ordered station graph and dynamic programming:
 
 - Fuel reachability is a hard constraint.
 - Conservative MPG is used for safety checks.
 - A minimum one-gallon reserve is enforced.
 - If a target stop count is infeasible, the nearest feasible count is selected.
 - Price preferences rank feasible plans.
+- `cheapest` can fill up at a cheap station and buy less at a dearer one later.
 - The mathematical optimum applies to the supplied route-positioned candidates and fuel model, not to missing stations or inaccurate provisional coordinates.
 
 ### 6. Show verification and close (30–45 seconds)

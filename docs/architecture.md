@@ -12,7 +12,7 @@ This document describes the responsibilities and data flow of the Route Fuel Opt
 4. `geoapify.py` retrieves a driving route and normalizes the provider response.
 5. `station_data.py` loads assessment-priced stations with eligible OSM candidate coordinates.
 6. `route_geometry.py` uses a conservative geographic grid index to narrow candidate route edges, then projects candidate locations and calculates along-route distance and detour distance.
-7. `stop_optimizer.py` coordinates validation, exact search, alternative selection, and response formatting.
+7. `stop_optimizer.py` coordinates validation, plan search, alternative selection, and response formatting.
 8. `route_response.py` and related response modules produce the API payload and GeoJSON map features.
 
 The view owns HTTP concerns. Domain calculations and provider adapters remain in services so they can be tested independently.
@@ -68,11 +68,12 @@ Review candidates can be used provisionally for the assessment workflow, but the
 - Lower MPG is used for conservative reachability checks.
 - A minimum one-gallon reserve is enforced; a higher requested destination reserve takes precedence.
 - A supplied target stop count is attempted first; if infeasible, the nearest feasible count is selected.
-- With no target count, an exact shortest/longest-path dynamic program selects the globally best feasible station sequence.
-- With a target count, a bitset reachability pass finds the nearest feasible count, then a layered dynamic program optimizes that exact count.
+- `stop_plan_search.py` handles every preference. At each stop it buys just enough for the next leg; `cheapest` can also fill the tank. Legs include the drive to and from off-route stations. States are keyed by station and arrival fuel, and by stop count when a target is supplied.
+- Without a target count, the `cheapest` result has the lowest purchase cost for the fuel model. With a target, it is optimal among plans that use those two choices and buy at every stop.
+- With a target count, the search builds one layer per stop and picks the nearest feasible count.
 - Price preferences rank only plans that pass fuel-safety checks. Purchase costs, median-price deviation, and detour distance are additive path objectives.
-- The route-ordered station graph is acyclic. Intermediate arrival fuel after a rounded purchase is determined by cumulative distance and the one-cent gallon rounding remainder, so the optimizer does not need to retain or sample complete station combinations.
-- The guarantee is mathematical optimality over the supplied route-positioned station candidates and the documented fuel model. It does not guarantee that the underlying station dataset or provisional OSM coordinates are complete or accurate.
+- The route-ordered station graph is acyclic. Fuel is counted in hundredths of a gallon, and only the best state for each station and arrival fuel is kept.
+- Optimality applies only to the supplied route-positioned station candidates and the documented fuel model. It does not guarantee that the underlying station dataset or provisional OSM coordinates are complete or accurate.
 
 ## Cache behaviour and invalidation
 
@@ -106,10 +107,11 @@ The nationwide PBF, Census shapefile, and generated CSV files are local inputs/o
 
 The checked-in Django settings are for local development:
 
-- `DEBUG=True`
-- `ALLOWED_HOSTS=[]`
+- `DEBUG` off unless `DJANGO_DEBUG=true`
+- `ALLOWED_HOSTS` limited to `localhost,127.0.0.1` unless `DJANGO_ALLOWED_HOSTS` is set
+- anonymous request throttling (`ROUTE_RATE_LIMIT`, default `30/min`)
 - SQLite database
 - file-based local cache
 - secret key loaded from environment
 
-Before deployment, set `DEBUG=False`, configure allowed hosts, use a production database and suitable shared cache, configure HTTPS/security settings, and run Django's deployment checklist. Do not use Django's development server in production.
+Before deployment, keep `DEBUG` off, configure allowed hosts, use a production database and suitable shared cache, configure HTTPS/security settings, and run Django's deployment checklist. Do not use Django's development server in production.

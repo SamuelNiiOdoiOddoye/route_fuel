@@ -3,7 +3,7 @@
 Detailed calculations and data preparation live in dedicated modules:
 - stop_optimizer_validation validates request parameters.
 - stop_plan_evaluation evaluates one proposed stop sequence.
-- stop_plan_search finds and ranks feasible sequences.
+- stop_plan_search finds and ranks feasible sequences (all preferences).
 - stop_alternatives checks backup stations.
 - stop_optimizer_response serializes feasible and infeasible outcomes.
 """
@@ -37,9 +37,10 @@ def optimize_fuel_stops(
     """Return the best safe fuel-stop plan for a validated route.
 
     A supplied stop count is treated as a target. When it is omitted,
-    exact dynamic programming selects the globally best feasible path
-    under the selected preference. Conservative MPG is always used for
-    safety checks.
+    dynamic programming selects the best feasible path under the selected
+    preference. ``cheapest`` may carry fuel between stops; the other
+    preferences buy only enough for the next leg. Conservative MPG is
+    always used for safety checks.
     """
     inputs = validate_optimizer_inputs(
         route_distance_miles=route_distance_miles,

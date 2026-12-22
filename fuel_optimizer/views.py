@@ -8,6 +8,7 @@ from typing import Any, cast
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from fuel_optimizer.serializers import RouteRequestSerializer
@@ -32,6 +33,8 @@ class RoutePreviewAPIView(APIView):
     Endpoint:
         POST /api/route/preview/
     """
+
+    throttle_classes = [AnonRateThrottle]
 
     def post(self, request: Request) -> Response:
         """
@@ -91,6 +94,10 @@ class RoutePreviewAPIView(APIView):
                     "tank_capacity_gallons"
                 ],
                 "fuel_type": data["fuel_type"],
+                "fuel_type_note": (
+                    "Informational only: the dataset has one price per "
+                    "station, so fuel type does not change the plan."
+                ),
                 "current_fuel_gallons": data[
                     "current_fuel_gallons"
                 ],
@@ -124,12 +131,12 @@ class RoutePreviewAPIView(APIView):
             )
 
         except RoutePlanningError as exc:
-            # Route generation or fuel-stop planning could not
-            # complete because of an upstream or planning error.
+            # 422 for an unknown address, 502 for a provider failure,
+            # and 500 for a planning failure inside this service.
             return Response(
                 {
                     "success": False,
                     "error": str(exc),
                 },
-                status=status.HTTP_502_BAD_GATEWAY,
+                status=exc.status_code,
             )

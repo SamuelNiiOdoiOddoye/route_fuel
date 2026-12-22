@@ -5,7 +5,10 @@ import json
 import logging
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from typing import Any
+
+from django.utils import timezone
 
 from fuel_optimizer.models import RouteStationPositionCache
 from fuel_optimizer.services.fuel_calculator import (
@@ -14,7 +17,11 @@ from fuel_optimizer.services.fuel_calculator import (
     calculate_mpg_estimates,
     meters_to_miles,
 )
-from fuel_optimizer.services.geocoding import GeocodingError, geocode_address
+from fuel_optimizer.services.geocoding import (
+    AddressNotFoundError,
+    GeocodingError,
+    geocode_address,
+)
 from fuel_optimizer.services.geoapify import GeoapifyError, get_driving_route
 from fuel_optimizer.services.route_geometry import (
     RouteGeometryError,
@@ -28,9 +35,16 @@ from fuel_optimizer.services.stop_optimizer_utils import StopOptimizationError
 
 logger = logging.getLogger(__name__)
 
+ROUTE_POSITION_CACHE_AGE = timedelta(days=7)
+ROUTE_POSITION_CACHE_MAX_ENTRIES = 200
+
 
 class RoutePlanningError(Exception):
     """Raised when a route plan cannot be generated."""
+
+    def __init__(self, message: str, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _geocode_endpoints(
@@ -74,7 +88,10 @@ def _position_station_candidates(
     route_key = _route_cache_key(route_geometry)
     cached = (
         RouteStationPositionCache.objects
-        .filter(route_key=route_key)
+        .filter(
+            route_key=route_key,
+            updated_at__gte=timezone.now() - ROUTE_POSITION_CACHE_AGE,
+        )
         .values_list("positions", flat=True)
         .first()
     )
@@ -109,7 +126,22 @@ def _position_station_candidates(
             },
         },
     )
+    _prune_route_position_cache()
     return usable_stations, positioned_stations
+
+
+def _prune_route_position_cache() -> None:
+    """Delete expired entries, then the oldest ones beyond the size limit."""
+    RouteStationPositionCache.objects.filter(
+        updated_at__lt=timezone.now() - ROUTE_POSITION_CACHE_AGE
+    ).delete()
+    surplus = list(
+        RouteStationPositionCache.objects
+        .order_by("-updated_at")
+        .values_list("pk", flat=True)[ROUTE_POSITION_CACHE_MAX_ENTRIES:]
+    )
+    if surplus:
+        RouteStationPositionCache.objects.filter(pk__in=surplus).delete()
 
 
 def _create_fuel_stop_plan(
@@ -226,11 +258,14 @@ def plan_route(
             (perf_counter() - request_started) * 1000,
         )
         return response
+    except AddressNotFoundError as exc:
+        raise RoutePlanningError(str(exc), 422) from exc
+    except (GeocodingError, GeoapifyError) as exc:
+        raise RoutePlanningError(str(exc), 502) from exc
     except (
         FuelCalculationError,
-        GeocodingError,
-        GeoapifyError,
         RouteGeometryError,
         StopOptimizationError,
     ) as exc:
-        raise RoutePlanningError(str(exc)) from exc
+        logger.exception("route planning failed")
+        raise RoutePlanningError(str(exc), 500) from exc
