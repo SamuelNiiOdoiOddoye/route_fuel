@@ -81,8 +81,11 @@ Expected consumption uses average MPG. Reachability and reserve checks use lower
 
 - If `target_stop_count` is supplied, the optimizer tries that count first. If it is infeasible, it checks the nearest feasible count, preferring the lower count when two counts are equally close.
 - If `target_stop_count` is omitted or `null`, the optimizer compares feasible counts and selects the best-ranked plan found.
-- The optimizer models route-ordered stations as a directed acyclic graph and uses exact dynamic programming. With no requested stop count, it finds the globally best feasible path in O(E), where E is the number of fuel-reachable station transitions. With a requested count, a bitset reachability pass identifies the nearest feasible count, then a layered dynamic program finds the exact best plan for that count in O(K × E), where K is the selected stop count. There is no eight-stop cap or sampled-combination cutoff. The guarantee is exact over the supplied positioned-station dataset and the stated fuel model; it cannot compensate for missing stations or inaccurate, unverified coordinates.
-- `cheapest` ranks by estimated stop-purchase cost; `moderate` prefers station prices near the median of positioned candidates; `expensive` prefers higher-priced stations; `no_preference` ranks by detour distance.
+- The optimizer models route-ordered stations as a directed acyclic graph and uses dynamic programming. There is no eight-stop cap or sampled-combination cutoff.
+- `cheapest` carries fuel between stops. At each stop it considers filling the tank or buying just enough for the next leg, so it can stock up at a cheap station and buy less at a dearer one. Without a requested stop count, this gives the lowest purchase cost over the positioned stations and the stated fuel model. With a requested count, it gives the cheapest plan among those that follow the same two purchase choices and buy fuel at every stop. Fuel is counted in hundredths of a gallon, with consumption rounded up for each leg.
+- The other preferences buy only enough to reach the next stop or the destination, and are exact under that purchase rule.
+- Neither guarantee can compensate for missing stations or inaccurate, unverified coordinates.
+- `cheapest` ranks by estimated stop-purchase cost (fuel left over from the starting tank is not valued); `moderate` prefers station prices near the median of positioned candidates; `expensive` prefers higher-priced stations; `no_preference` ranks by detour distance.
 - Fuel safety is a hard constraint and takes priority over price preference.
 
 The optimizer rounds recommended purchases upward to hundredths of a gallon so rounding does not undercut the calculated reserve.
@@ -288,7 +291,7 @@ Fuel-cost fields represent different concepts:
 - The consumed-fuel estimate values fuel consumed across the journey using the median assessment-dataset price among stations positioned along the route. It is an estimate, not the price actually paid for fuel already in the tank.
 - The stop-plan estimated fuel cost is the additional amount spent purchasing fuel at the recommended stops.
 
-Alternative stations are evaluated as replacements for their corresponding planned stop and for reachability to the next planned stop. If a driver uses an alternative, the remaining journey should be recalculated from the actual station and actual fuel level; later purchase quantities may change.
+Alternative stations are evaluated as replacements for their corresponding planned stop and for reachability to the next planned stop. If a driver uses an alternative, the remaining journey should be recalculated from the actual station and actual fuel level; later purchase quantities may change. An alternative's quantity covers only the next leg, so more fuel may be needed at the following stop than originally planned.
 
 ## Project structure
 
@@ -314,7 +317,8 @@ route_fuel/
 │   │   ├── route_geometry.py    # Project station coordinates onto route
 │   │   ├── fuel_calculator.py   # Fuel, MPG, range and reserve calculations
 │   │   ├── stop_optimizer.py    # Optimizer orchestration
-│   │   ├── stop_plan_search.py  # Exact dynamic programming over a station DAG
+│   │   ├── stop_plan_search.py  # Dynamic programming over a station DAG
+│   │   ├── cheapest_plan_search.py  # Lowest-cost search with carried fuel
 │   │   ├── stop_plan_evaluation.py
 │   │   ├── stop_optimizer_validation.py
 │   │   ├── stop_alternatives.py
@@ -402,7 +406,7 @@ For the recording checklist, suggested walkthrough structure, demonstration requ
 - The dataset contains one retail-price field per station; prices are not separated by fuel grade.
 - OSM review candidates can be used for mapping before manual verification. Their coordinates may be provisional.
 - OSM ways are represented by an approximate mean of their node vertices during extraction; this is not a true polygon centroid.
-- The optimizer is exact over the route-positioned candidate stations supplied to it and the documented fuel model. This guarantee does not make incomplete station data complete or provisional coordinates accurate.
+- Optimality is limited to the route-positioned candidate stations and the documented fuel model (see [stop-count and price preferences](#stop-count-and-price-preferences)). It does not make incomplete station data complete or provisional coordinates accurate.
 - Consumed-fuel cost is a market-price estimate, not a historical receipt value.
 - A backup station is not a complete replacement plan for every downstream stop; recalculate after using one.
 - SQLite is configured by default. Production deployment should use a production-appropriate database, shared cache, secure secret management, HTTPS, restricted hosts, and Django's deployment checklist.

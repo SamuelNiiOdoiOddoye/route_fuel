@@ -12,7 +12,7 @@ This document describes the responsibilities and data flow of the Route Fuel Opt
 4. `geoapify.py` retrieves a driving route and normalizes the provider response.
 5. `station_data.py` loads assessment-priced stations with eligible OSM candidate coordinates.
 6. `route_geometry.py` uses a conservative geographic grid index to narrow candidate route edges, then projects candidate locations and calculates along-route distance and detour distance.
-7. `stop_optimizer.py` coordinates validation, exact search, alternative selection, and response formatting.
+7. `stop_optimizer.py` coordinates validation, plan search, alternative selection, and response formatting.
 8. `route_response.py` and related response modules produce the API payload and GeoJSON map features.
 
 The view owns HTTP concerns. Domain calculations and provider adapters remain in services so they can be tested independently.
@@ -68,11 +68,12 @@ Review candidates can be used provisionally for the assessment workflow, but the
 - Lower MPG is used for conservative reachability checks.
 - A minimum one-gallon reserve is enforced; a higher requested destination reserve takes precedence.
 - A supplied target stop count is attempted first; if infeasible, the nearest feasible count is selected.
-- With no target count, an exact shortest/longest-path dynamic program selects the globally best feasible station sequence.
-- With a target count, a bitset reachability pass finds the nearest feasible count, then a layered dynamic program optimizes that exact count.
+- `cheapest` uses `cheapest_plan_search.py`. At each stop it either fills the tank or buys just enough for the next leg. States are keyed by station and arrival fuel, and by stop count when a target is supplied.
+- Without a target count, the `cheapest` result has the lowest purchase cost for the fuel model. With a target, it is optimal among plans that use those two choices and buy at every stop.
+- The other preferences buy only enough for the next leg. Without a target count, a shortest/longest-path dynamic program selects the best sequence; with one, a bitset reachability pass finds the nearest feasible count and a layered dynamic program optimizes it.
 - Price preferences rank only plans that pass fuel-safety checks. Purchase costs, median-price deviation, and detour distance are additive path objectives.
-- The route-ordered station graph is acyclic. Intermediate arrival fuel after a rounded purchase is determined by cumulative distance and the one-cent gallon rounding remainder, so the optimizer does not need to retain or sample complete station combinations.
-- The guarantee is mathematical optimality over the supplied route-positioned station candidates and the documented fuel model. It does not guarantee that the underlying station dataset or provisional OSM coordinates are complete or accurate.
+- The route-ordered station graph is acyclic. For the just-enough preferences, intermediate arrival fuel after a rounded purchase is determined by cumulative distance and the one-cent gallon rounding remainder, so the optimizer does not need to retain or sample complete station combinations.
+- Optimality applies only to the supplied route-positioned station candidates and the documented fuel model. It does not guarantee that the underlying station dataset or provisional OSM coordinates are complete or accurate.
 
 ## Cache behaviour and invalidation
 
