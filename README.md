@@ -164,11 +164,51 @@ python manage.py import_fuel_stations
 
 This command rebuilds the `FuelStation` table from the CSV. **It deletes the existing FuelStation rows first**, which also deletes their related location-candidate rows through the database cascade. Do not rerun it after OSM candidates have been imported unless you intend to rebuild those candidates too.
 
-### 7. Prepare and import OSM station candidates
+### 7. Download OSM and prepare station candidates
 
-A fresh clone does not include the nationwide OSM PBF extract, generated candidate CSVs, or a pre-populated database. Importing the assessment CSV alone is not enough to provide mapped fuel stops.
+A fresh clone does not include the nationwide OSM PBF extract, Census boundary shapefile, generated candidate CSVs, or a pre-populated database. Download the two source datasets before running the preparation scripts.
 
-The OSM scripts under `fuel_optimizer/services/` are offline data-preparation utilities. They expect the nationwide PBF extract and Census state-boundary shapefile under `data/osm/`. Run the extractors, matcher, state filter, and importer in the order documented in [the data-preparation guide](docs/data-preparation.md). The v2 matcher output, state-filter input, and Django importer input now use consistent filenames.
+**Download the United States OSM extract (large file):**
+
+The project uses Geofabrik's United States extract. It is a multi-gigabyte download; allow sufficient disk space and time.
+
+```powershell
+New-Item -ItemType Directory -Force data\osm | Out-Null
+curl.exe -L --fail --retry 5 --retry-delay 10 `
+  -o data\osm\us-latest.osm.pbf `
+  https://download.geofabrik.de/north-america/us-latest.osm.pbf
+```
+
+The downloaded file must be named `us-latest.osm.pbf` and saved directly under `data/osm/`.
+
+**Download the US Census state boundaries:**
+
+The state filter expects the Census TIGER/Line 2026 state shapefile. Download and extract it as follows:
+
+```powershell
+New-Item -ItemType Directory -Force data\osm\state_boundaries | Out-Null
+curl.exe -L --fail --retry 5 --retry-delay 10 `
+  -o data\osm\state_boundaries\tl_2026_us_state.zip `
+  https://www2.census.gov/geo/tiger/TIGER2026/STATE/tl_2026_us_state.zip
+Expand-Archive `
+  -Path data\osm\state_boundaries\tl_2026_us_state.zip `
+  -DestinationPath data\osm\state_boundaries `
+  -Force
+```
+
+After extraction, confirm that `data/osm/state_boundaries/tl_2026_us_state.shp` exists. Keep the companion `.shx`, `.dbf`, `.prj`, and other shapefile files in the same directory.
+
+**Verify the downloads:**
+
+```powershell
+Test-Path data\osm\us-latest.osm.pbf
+Test-Path data\osm\state_boundaries\tl_2026_us_state.shp
+Get-FileHash data\osm\us-latest.osm.pbf -Algorithm SHA256
+```
+
+Keep the SHA-256 output with your preparation notes if you need to reproduce the exact same source extract later. The Geofabrik `us-latest` URL is updated periodically, so a later download may contain newer OSM data and produce different candidate matches. For repeatable results, archive the downloaded PBF and record its hash and download date. Do not commit the PBF or extracted intermediate data to Git.
+
+Once both source files are in place, continue with the extraction, matching, state filtering, and import steps in [the data-preparation guide](docs/data-preparation.md).
 
 ### 8. Start the server
 
