@@ -17,17 +17,43 @@ The command reads `fuel-prices-for-be-assessment.csv`, groups repeated observati
 
 **Warning:** importing the assessment CSV replaces all existing `FuelStation` records. Related location candidates are deleted through the foreign-key cascade. If you rerun this command, you must import the OSM candidates again.
 
-## 2. Obtain and extract the OSM source data
+## 2. Download the OSM and Census source data
 
-The extraction scripts expect the nationwide PBF file at:
+The nationwide OSM extract and Census state-boundary shapefile are intentionally excluded from Git because the source files are large. From the repository root, use Windows PowerShell:
 
-`data/osm/us-latest.osm.pbf`
+**United States OpenStreetMap extract (Geofabrik):**
 
-This large source file and generated intermediate files are intentionally excluded from Git. Obtain a suitable US OSM extract and place it at that path. The state-boundary filter also expects the Census shapefile:
+```powershell
+New-Item -ItemType Directory -Force data\osm | Out-Null
+curl.exe -L --fail --retry 5 --retry-delay 10 `
+  -o data\osm\us-latest.osm.pbf `
+  https://download.geofabrik.de/north-america/us-latest.osm.pbf
+```
 
-`data/osm/state_boundaries/tl_2026_us_state.shp`
+**2026 Census TIGER/Line state boundaries:**
 
-Keep all files belonging to the shapefile (such as .shx and .dbf) in the same directory.
+```powershell
+New-Item -ItemType Directory -Force data\osm\state_boundaries | Out-Null
+curl.exe -L --fail --retry 5 --retry-delay 10 `
+  -o data\osm\state_boundaries\tl_2026_us_state.zip `
+  https://www2.census.gov/geo/tiger/TIGER2026/STATE/tl_2026_us_state.zip
+Expand-Archive `
+  -Path data\osm\state_boundaries\tl_2026_us_state.zip `
+  -DestinationPath data\osm\state_boundaries `
+  -Force
+```
+
+Confirm the files exist:
+
+```powershell
+Test-Path data\osm\us-latest.osm.pbf
+Test-Path data\osm\state_boundaries\tl_2026_us_state.shp
+Get-FileHash data\osm\us-latest.osm.pbf -Algorithm SHA256
+```
+
+The OSM PBF is a multi-gigabyte download. The Geofabrik `us-latest` file changes over time; record the download date and SHA-256 hash, and retain the PBF if you need to reproduce an identical candidate dataset later. The PBF, ZIP, and generated intermediate files should remain local and must not be committed to Git. Keep every companion file from the extracted shapefile (including .shx, .dbf, and .prj) beside the .shp file.
+
+The extraction scripts expect the PBF at `data/osm/us-latest.osm.pbf`; the state filter expects `data/osm/state_boundaries/tl_2026_us_state.shp`.
 
 Run the extractors:
 
