@@ -8,9 +8,11 @@ Geoapify requests or depend on live fuel-station data.
 
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase
 from rest_framework import status
 from rest_framework.test import APIClient
+from rest_framework.throttling import AnonRateThrottle
 
 from fuel_optimizer.services.route_planner import RoutePlanningError
 
@@ -21,6 +23,7 @@ class RoutePreviewAPITests(SimpleTestCase):
     endpoint = "/api/route/preview/"
 
     def setUp(self):
+        cache.clear()  # throttle history
         self.client = APIClient()
 
         self.valid_payload = {
@@ -189,3 +192,29 @@ class RoutePreviewAPITests(SimpleTestCase):
         )
 
         mock_plan.assert_called_once()
+
+    @patch("fuel_optimizer.views.plan_route")
+    def test_unknown_address_returns_unprocessable(self, mock_plan):
+        mock_plan.side_effect = RoutePlanningError("Not found.", 422)
+
+        response = self.client.post(
+            self.endpoint, self.valid_payload, format="json"
+        )
+
+        self.assertEqual(response.status_code, 422)
+
+    @patch("fuel_optimizer.views.plan_route")
+    def test_excess_requests_are_throttled(self, mock_plan):
+        mock_plan.return_value = self.planned_result
+
+        with patch.object(AnonRateThrottle, "get_rate", return_value="1/min"):
+            first = self.client.post(
+                self.endpoint, self.valid_payload, format="json"
+            )
+            self.planned_result.pop("vehicle", None)
+            second = self.client.post(
+                self.endpoint, self.valid_payload, format="json"
+            )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 429)

@@ -30,10 +30,23 @@ if not SECRET_KEY:
 
 GEOAPIFY_API_KEY = os.getenv("GEOAPIFY_API_KEY")
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# Debugging is off unless explicitly enabled for local development.
+DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() == "true"
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv(
+        "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1"
+    ).split(",")
+    if host.strip()
+]
+
+# Limit anonymous requests so callers cannot exhaust the Geoapify quota.
+REST_FRAMEWORK = {
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": os.getenv("ROUTE_RATE_LIMIT", "30/min"),
+    },
+}
 
 
 # Application definition

@@ -18,6 +18,10 @@ class GeocodingError(Exception):
     """Raised when an address cannot be resolved into valid coordinates."""
 
 
+class AddressNotFoundError(GeocodingError):
+    """Raised when no US location matches the supplied address."""
+
+
 def _build_cache_key(address: str) -> str:
     """Build a normalized cache key without storing the raw address."""
     normalized_address = " ".join(address.split()).casefold()
@@ -72,7 +76,7 @@ def _parse_geocoding_result(
     """Validate and normalize the first geocoding result."""
     results = payload.get("results")
     if not isinstance(results, list) or not results:
-        raise GeocodingError(
+        raise AddressNotFoundError(
             f"No matching US location was found for: {original_address}"
         )
 

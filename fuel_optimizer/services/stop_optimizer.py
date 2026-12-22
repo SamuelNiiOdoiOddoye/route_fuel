@@ -3,7 +3,7 @@
 Detailed calculations and data preparation live in dedicated modules:
 - stop_optimizer_validation validates request parameters.
 - stop_plan_evaluation evaluates one proposed stop sequence.
-- stop_plan_search finds and ranks feasible sequences.
+- stop_plan_search finds and ranks feasible sequences (all preferences).
 - stop_alternatives checks backup stations.
 - stop_optimizer_response serializes feasible and infeasible outcomes.
 """

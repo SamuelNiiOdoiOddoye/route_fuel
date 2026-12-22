@@ -82,7 +82,7 @@ Expected consumption uses average MPG. Reachability and reserve checks use lower
 - If `target_stop_count` is supplied, the optimizer tries that count first. If it is infeasible, it checks the nearest feasible count, preferring the lower count when two counts are equally close.
 - If `target_stop_count` is omitted or `null`, the optimizer compares feasible counts and selects the best-ranked plan found.
 - The optimizer models route-ordered stations as a directed acyclic graph and uses dynamic programming. There is no eight-stop cap or sampled-combination cutoff.
-- `cheapest` carries fuel between stops. At each stop it considers filling the tank or buying just enough for the next leg, so it can stock up at a cheap station and buy less at a dearer one. Without a requested stop count, this gives the lowest purchase cost over the positioned stations and the stated fuel model. With a requested count, it gives the cheapest plan among those that follow the same two purchase choices and buy fuel at every stop. Fuel is counted in hundredths of a gallon, with consumption rounded up for each leg.
+- `cheapest` carries fuel between stops. At each stop it considers filling the tank or buying just enough for the next leg, so it can stock up at a cheap station and buy less at a dearer one. Without a requested stop count, this gives the lowest purchase cost over the positioned stations and the stated fuel model. With a requested count, it gives the cheapest plan among those that follow the same two purchase choices and buy fuel at every stop. Fuel is counted in hundredths of a gallon, with consumption rounded up for each leg. Each leg includes driving to and from off-route stations, using their straight-line distance from the route.
 - The other preferences buy only enough to reach the next stop or the destination, and are exact under that purchase rule.
 - Neither guarantee can compensate for missing stations or inaccurate, unverified coordinates.
 - `cheapest` ranks by estimated stop-purchase cost (fuel left over from the starting tank is not valued); `moderate` prefers station prices near the median of positioned candidates; `expensive` prefers higher-priced stations; `no_preference` ranks by detour distance.
@@ -141,6 +141,9 @@ Copy `.env.example` to `.env` and add your own values:
 ```env
 DJANGO_SECRET_KEY=replace-with-a-long-random-secret
 GEOAPIFY_API_KEY=your-geoapify-api-key
+DJANGO_DEBUG=true
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+ROUTE_RATE_LIMIT=30/min
 ```
 
 `DJANGO_SECRET_KEY` is required when Django starts. A valid Geoapify key is required for live geocoding and route requests. Keep `.env` private and never commit real credentials.
@@ -270,7 +273,10 @@ Change the port in the URL if you started Django on a different port.
 | --- | --- |
 | `200` | The route-planning request was processed; inspect the response's planning feasibility fields for the result |
 | `400` | Request validation failed |
-| `502` | A geocoding, routing, geometry, or planning dependency prevented completion |
+| `422` | No matching US location was found for an address |
+| `429` | Too many requests from this client |
+| `500` | Planning failed inside the service |
+| `502` | Geocoding or routing through Geoapify failed |
 
 A successful HTTP response does not mean that every station coordinate is verified. Review the response's station provenance and feasibility details.
 
@@ -291,7 +297,7 @@ Fuel-cost fields represent different concepts:
 - The consumed-fuel estimate values fuel consumed across the journey using the median assessment-dataset price among stations positioned along the route. It is an estimate, not the price actually paid for fuel already in the tank.
 - The stop-plan estimated fuel cost is the additional amount spent purchasing fuel at the recommended stops.
 
-Alternative stations are evaluated as replacements for their corresponding planned stop and for reachability to the next planned stop. If a driver uses an alternative, the remaining journey should be recalculated from the actual station and actual fuel level; later purchase quantities may change. An alternative's quantity covers only the next leg, so more fuel may be needed at the following stop than originally planned.
+Alternative stations are evaluated as replacements for their corresponding planned stop and for reachability to the next planned stop. If a driver uses an alternative, the remaining journey should be recalculated from the actual station and actual fuel level; later purchase quantities may change. An alternative's quantity (which includes its off-route driving) covers only the next leg, so more fuel may be needed at the following stop than originally planned.
 
 ## Project structure
 
@@ -318,7 +324,6 @@ route_fuel/
 │   │   ├── fuel_calculator.py   # Fuel, MPG, range and reserve calculations
 │   │   ├── stop_optimizer.py    # Optimizer orchestration
 │   │   ├── stop_plan_search.py  # Dynamic programming over a station DAG
-│   │   ├── cheapest_plan_search.py  # Lowest-cost search with carried fuel
 │   │   ├── stop_plan_evaluation.py
 │   │   ├── stop_optimizer_validation.py
 │   │   ├── stop_alternatives.py
@@ -410,7 +415,11 @@ For the recording checklist, suggested walkthrough structure, demonstration requ
 - Consumed-fuel cost is a market-price estimate, not a historical receipt value.
 - A backup station is not a complete replacement plan for every downstream stop; recalculate after using one.
 - SQLite is configured by default. Production deployment should use a production-appropriate database, shared cache, secure secret management, HTTPS, restricted hosts, and Django's deployment checklist.
-- The checked-in settings are development-oriented (`DEBUG=True`, empty `ALLOWED_HOSTS`). Do not deploy them unchanged.
+- `DEBUG` is off by default; set `DJANGO_DEBUG=true` for local development. `DJANGO_ALLOWED_HOSTS` defaults to `localhost,127.0.0.1`.
+- Anonymous requests are limited to 30 per minute per client by default (`ROUTE_RATE_LIMIT`).
+- Errors return 400 for invalid input, 422 for an address with no US match, 429 when throttled, 502 for a Geoapify failure and 500 for an internal planning failure.
+- Route position cache entries expire after 7 days and are capped at 200.
+- `fuel_type` is informational and does not change prices or the plan.
 - This repository contains the backend API; a frontend is outside its current scope.
 
 ## License

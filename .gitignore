@@ -228,14 +228,5 @@ __marimo__/
 # Persistent local Geoapify response cache
 .django_cache/
 
-# Potential Video Demo
-.mp4
-
 # Demonstration videos
-Route Fuel Optimization — Combined Demo.mp4
-
-# Local demonstration videos
-Route Fuel Optimization — Combined Demo.mp4
-
-# Ignore MP4 video files
 *.mp4
