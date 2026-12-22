@@ -14,30 +14,41 @@ FUEL_COMPARISON_TOLERANCE = 1e-9
 
 # Fuel purchases are reported to two decimal places.
 PURCHASE_PRECISION = Decimal("0.01")
+UNITS_PER_GALLON = 100
 
 # Return a concise set of backups rather than overwhelming the API response.
 MAX_ALTERNATIVES_PER_STOP = 5
 
 
-def normal_intermediate_arrival_fuel(
-    route_distance_miles: float,
-    current_fuel_gallons: float,
-    lower_mpg: float,
-) -> float:
-    """Return the deterministic arrival fuel after a prior refuelling stop.
+def units_up(gallons: float) -> int:
+    """Convert gallons to hundredths, rounding up (consumption, reserves)."""
+    return math.ceil(gallons * UNITS_PER_GALLON - 1e-7)
 
-    Each intermediate purchase is rounded upward to 0.01 gallons. The
-    resulting surplus is the cumulative fuel remainder modulo one cent.
-    Therefore, after at least one stop, arrival fuel depends on cumulative
-    route distance and starting fuel, not on the selected earlier stations.
+
+def units_down(gallons: float) -> int:
+    """Convert gallons to hundredths, rounding down (fuel available)."""
+    return math.floor(gallons * UNITS_PER_GALLON + 1e-7)
+
+
+def leg_miles(
+    start: dict[str, Any] | None,
+    end: dict[str, Any] | None,
+    route_distance_miles: float,
+) -> float:
+    """Return driving miles for a leg, including leaving and rejoining.
+
+    ``None`` means the origin as ``start`` or the destination as ``end``.
+    A stop's off-route distance is driven once on the way in and once on the
+    way out. It is a straight-line estimate, not a road distance.
     """
-    unrefuelled_fuel = (
-        current_fuel_gallons - route_distance_miles / lower_mpg
+    begin = start["route_distance_miles"] if start else 0.0
+    finish = end["route_distance_miles"] if end else route_distance_miles
+    return (
+        finish
+        - begin
+        + (start["distance_from_route_miles"] if start else 0.0)
+        + (end["distance_from_route_miles"] if end else 0.0)
     )
-    remainder = (
-        unrefuelled_fuel - MINIMUM_FUEL_RESERVE_GALLONS
-    ) % 0.01
-    return MINIMUM_FUEL_RESERVE_GALLONS + remainder
 
 
 def round_purchase_up(quantity: float) -> float:

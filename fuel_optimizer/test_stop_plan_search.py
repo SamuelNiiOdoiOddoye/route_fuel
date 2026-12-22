@@ -5,10 +5,6 @@ from statistics import median
 
 from django.test import SimpleTestCase
 
-from fuel_optimizer.services.stop_optimizer_utils import (
-    normal_intermediate_arrival_fuel,
-    round_purchase_up,
-)
 from fuel_optimizer.services.stop_plan_evaluation import _evaluate_plan
 from fuel_optimizer.services.stop_plan_search import find_best_plan
 
@@ -202,7 +198,7 @@ class ExactStopPlanSearchTests(SimpleTestCase):
                 "city": "Texas",
                 "state": "TX",
                 "route_distance_miles": 10.0 + index * 15.0,
-                "distance_from_route_miles": 0.1,
+                "distance_from_route_miles": 0.0,
                 "retail_price": 3.25,
                 "_price": 3.25,
             }
@@ -242,45 +238,3 @@ class ExactStopPlanSearchTests(SimpleTestCase):
         self.assertIsNotNone(plan)
         self.assertEqual(selected_count, 0)
         self.assertEqual(plan["stops"], [])
-
-    def test_intermediate_arrival_remainder_is_path_independent(self):
-        """Cent rounding gives the same arrival fuel for any prior stop."""
-        current_fuel = 2.5
-        lower_mpg = 9.5
-        route_distances = (12.3, 29.7, 46.2, 83.9)
-
-        first_arrival = current_fuel - route_distances[0] / lower_mpg
-        for previous_distance, next_distance in zip(
-            route_distances,
-            route_distances[1:],
-        ):
-            if previous_distance == route_distances[0]:
-                arrival_fuel = first_arrival
-            else:
-                arrival_fuel = normal_intermediate_arrival_fuel(
-                    previous_distance,
-                    current_fuel,
-                    lower_mpg,
-                )
-
-            raw_purchase = (
-                (next_distance - previous_distance) / lower_mpg
-                + 1.0
-                - arrival_fuel
-            )
-            purchase = round_purchase_up(raw_purchase)
-            actual_arrival = (
-                arrival_fuel
-                + purchase
-                - (next_distance - previous_distance) / lower_mpg
-            )
-            expected_arrival = normal_intermediate_arrival_fuel(
-                next_distance,
-                current_fuel,
-                lower_mpg,
-            )
-            self.assertAlmostEqual(
-                actual_arrival,
-                expected_arrival,
-                places=8,
-            )

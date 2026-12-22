@@ -61,7 +61,7 @@ class FuelStopPrecisionRegressionTests(SimpleTestCase):
         self.assertEqual(plan["stops"][0]["station_id"], 72652)
         self.assertEqual(
             plan["stops"][0]["recommended_purchase_gallons"],
-            6.26,
+            6.27,
         )
         self.assertGreaterEqual(
             plan["estimated_arrival_fuel_gallons"],

@@ -7,31 +7,38 @@ from django.test import SimpleTestCase
 from fuel_optimizer.services.stop_optimizer import optimize_fuel_stops
 
 
-def _station(station_id, miles, price):
+def _station(station_id, miles, price, detour=0):
     return {
         "station_id": station_id,
         "route_distance_miles": miles,
-        "distance_from_route_miles": 0,
+        "distance_from_route_miles": detour,
         "retail_price": price,
     }
 
 
 def _exhaustive_cost(stations, distance, start, tank):
-    """Try every whole-gallon purchase; 10 miles uses one gallon."""
-    points = [(s["route_distance_miles"], s["retail_price"]) for s in stations]
-    costs = {start: 0}
-    position = 0
-    for miles, price in [*points, (distance, None)]:
-        used = (miles - position) // 10
-        position = miles
-        costs = {f - used: c for f, c in costs.items() if f - used >= 1}
-        if price is None:
-            return min(costs.values(), default=None)
-        for fuel, cost in list(costs.items()):
-            for filled in range(fuel + 1, tank + 1):
-                total = cost + (filled - fuel) * price
-                if total < costs.get(filled, float("inf")):
-                    costs[filled] = total
+    """Try every whole-gallon purchase, including skipping each station."""
+    # States are (fuel, position, off-route miles of the last stop).
+    states = {(start, 0, 0): 0}
+    for station in stations:
+        miles = station["route_distance_miles"]
+        off = station["distance_from_route_miles"]
+        for (fuel, position, last_off), cost in list(states.items()):
+            arrival = fuel - (miles - position + last_off + off) // 10
+            if arrival < 1:
+                continue
+            for filled in range(arrival + 1, tank + 1):
+                key = (filled, miles, off)
+                total = cost + (filled - arrival) * station["retail_price"]
+                states[key] = min(total, states.get(key, total))
+    return min(
+        (
+            cost
+            for (fuel, position, off), cost in states.items()
+            if fuel - (distance - position + off) // 10 >= 1
+        ),
+        default=None,
+    )
 
 
 class CarryForwardTests(SimpleTestCase):
@@ -63,7 +70,8 @@ class CarryForwardTests(SimpleTestCase):
         for case in range(400):
             miles = sorted(rng.sample(range(10, 400, 10), rng.randint(1, 7)))
             stations = [
-                _station(i, m, rng.randint(2, 9)) for i, m in enumerate(miles)
+                _station(i, m, rng.randint(2, 9), rng.choice((0, 10)))
+                for i, m in enumerate(miles)
             ]
             tank = rng.randint(8, 20)
             start = rng.randint(1, tank)
@@ -99,3 +107,13 @@ class CarryForwardTests(SimpleTestCase):
                     self.assertLessEqual(fuel, tank)
                 if plan["feasible"]:
                     self.assertGreaterEqual(fuel - (400 - position) / 10, 1)
+
+    def test_detour_fuel_is_counted(self):
+        # 300 + 10 miles in, 10 miles back out + 300 to the destination.
+        plan = self._plan([_station(1, 300, 3, 10)], 600, 35, 40)
+        stop = plan["planned_stops"][0]
+        self.assertEqual(stop["estimated_arrival_fuel_gallons"], 4)
+        self.assertEqual(stop["recommended_purchase_gallons"], 28)
+        self.assertEqual(
+            plan["summary"]["conservative_consumption_gallons"], 62
+        )

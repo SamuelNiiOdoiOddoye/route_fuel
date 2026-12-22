@@ -11,8 +11,10 @@ from fuel_optimizer.services.stop_optimizer_utils import (
     FUEL_COMPARISON_TOLERANCE,
     StopOptimizationError,
     finite_number as _number,
-    normal_intermediate_arrival_fuel,
-    round_purchase_up,
+    UNITS_PER_GALLON,
+    leg_miles,
+    units_down,
+    units_up,
 )
 
 
@@ -99,212 +101,96 @@ def _evaluate_plan(
     lower_mpg: float,
     average_mpg: float,
     destination_reserve_gallons: float,
+    departures: tuple[int, ...] | None = None,
 ) -> dict[str, Any] | None:
+    """Simulate a sequence of stops, returning None if it is unsafe.
+
+    Fuel is counted in hundredths of a gallon, using lower MPG with each
+    leg's consumption rounded up. Legs include off-route driving.
+
+    ``departures`` gives the fuel level on leaving each stop. Without it,
+    each stop buys just enough for the next leg and its required reserve.
     """
-    Check a proposed sequence of stops.
-
-    Fuel safety uses lower MPG.
-
-    Intermediate stops must be reached with at least the
-    minimum one-gallon reserve.
-
-    The destination must be reached with the driver's
-    requested reserve, subject to the application's
-    minimum one-gallon reserve.
-    """
-
-    starting_fuel_gallons = current_fuel_gallons
-    current_fuel = current_fuel_gallons
-    previous_route_distance = 0.0
+    minimum = units_up(MINIMUM_FUEL_RESERVE_GALLONS)
+    final_reserve = max(minimum, units_up(destination_reserve_gallons))
+    capacity = units_down(tank_capacity_gallons)
+    fuel = units_down(current_fuel_gallons)
+    points = (None, *selected_stations, None)
+    miles = [
+        leg_miles(start, end, route_distance_miles)
+        for start, end in zip(points, points[1:])
+    ]
+    burns = [units_up(leg / lower_mpg) for leg in miles]
     planned_stops = []
-    total_purchase = 0.0
+    total_units = 0
     total_cost = 0.0
-    total_expected_consumption = 0.0
-    total_conservative_consumption = 0.0
+    previous_position = 0.0
 
     for index, station in enumerate(selected_stations):
-        station_route_distance = station["route_distance_miles"]
-
-        leg_distance = (
-            station_route_distance - previous_route_distance
-        )
-
-        if leg_distance <= 0:
+        position = station["route_distance_miles"]
+        arrival = fuel - burns[index]
+        if position <= previous_position or position >= route_distance_miles:
+            return None
+        if arrival < minimum:
             return None
 
-        conservative_consumption = leg_distance / lower_mpg
-        expected_consumption = leg_distance / average_mpg
-
-        if index == 0:
-            arrival_fuel = current_fuel - conservative_consumption
-        else:
-            # Cent-rounded refuelling makes this remainder independent of
-            # the earlier station choices. Keep evaluation and search on
-            # the same deterministic fuel state.
-            arrival_fuel = normal_intermediate_arrival_fuel(
-                station_route_distance,
-                starting_fuel_gallons,
-                lower_mpg,
-            )
-
-        if (
-            arrival_fuel + FUEL_COMPARISON_TOLERANCE
-            < MINIMUM_FUEL_RESERVE_GALLONS
-        ):
+        is_last = index == len(selected_stations) - 1
+        required = burns[index + 1] + (final_reserve if is_last else minimum)
+        departure = departures[index] if departures else required
+        if not (arrival < departure <= capacity and departure >= required):
             return None
 
-        next_route_distance = (
-            selected_stations[index + 1]["route_distance_miles"]
-            if index + 1 < len(selected_stations)
-            else route_distance_miles
-        )
-
-        next_leg_distance = (
-            next_route_distance - station_route_distance
-        )
-
-        if next_leg_distance <= 0:
-            return None
-
-        required_arrival_reserve = (
-            destination_reserve_gallons
-            if index == len(selected_stations) - 1
-            else MINIMUM_FUEL_RESERVE_GALLONS
-        )
-
-        next_leg_consumption = next_leg_distance / lower_mpg
-
-        required_departure_fuel = (
-            next_leg_consumption + required_arrival_reserve
-        )
-
-        if (
-            required_departure_fuel
-            > tank_capacity_gallons + FUEL_COMPARISON_TOLERANCE
-        ):
-            return None
-
-        raw_purchase_quantity = max(
-            0.0,
-            required_departure_fuel - arrival_fuel,
-        )
-
-        if raw_purchase_quantity <= FUEL_COMPARISON_TOLERANCE:
-            return None
-
-        # Always round the purchase upward, never downward.
-        purchase_quantity = round_purchase_up(
-            raw_purchase_quantity
-        )
-
-        available_tank_space = tank_capacity_gallons - arrival_fuel
-
-        if (
-            purchase_quantity
-            > available_tank_space + FUEL_COMPARISON_TOLERANCE
-        ):
-            return None
-
-        departure_fuel = arrival_fuel + purchase_quantity
-        station_price = station["_price"]
-        purchase_cost = purchase_quantity * station_price
-
+        bought = departure - arrival
+        cost = bought / UNITS_PER_GALLON * station["_price"]
         planned_stops.append(
             {
-                "station_id": station.get("station_id"),
-                "name": station.get("name"),
-                "address": station.get("address"),
-                "latitude": station.get("latitude"),
-                "longitude": station.get("longitude"),
-                "city": station.get("city"),
-                "state": station.get("state"),
-                "retail_price": round(station_price, 4),
-                "route_distance_miles": round(
-                    station_route_distance,
-                    2,
-                ),
+                **{
+                    field: station.get(field)
+                    for field in (
+                        "station_id",
+                        "name",
+                        "address",
+                        "latitude",
+                        "longitude",
+                        "city",
+                        "state",
+                    )
+                },
+                "retail_price": round(station["_price"], 4),
+                "route_distance_miles": round(position, 2),
                 "distance_from_route_miles": round(
-                    station["distance_from_route_miles"],
-                    3,
+                    station["distance_from_route_miles"], 3
                 ),
                 "distance_from_previous_stop_miles": round(
-                    leg_distance,
-                    2,
+                    position - previous_position, 2
                 ),
-                "estimated_arrival_fuel_gallons": round(
-                    arrival_fuel,
-                    2,
-                ),
-                "recommended_purchase_gallons": purchase_quantity,
-                "estimated_purchase_cost": round(
-                    purchase_cost,
-                    2,
-                ),
-                "estimated_departure_fuel_gallons": round(
-                    departure_fuel,
-                    2,
+                "estimated_arrival_fuel_gallons": arrival / UNITS_PER_GALLON,
+                "recommended_purchase_gallons": bought / UNITS_PER_GALLON,
+                "estimated_purchase_cost": round(cost, 2),
+                "estimated_departure_fuel_gallons": (
+                    departure / UNITS_PER_GALLON
                 ),
             }
         )
+        total_units += bought
+        total_cost += cost
+        fuel = departure
+        previous_position = position
 
-        total_purchase += purchase_quantity
-        total_cost += purchase_cost
-        total_expected_consumption += expected_consumption
-        total_conservative_consumption += conservative_consumption
-
-        current_fuel = departure_fuel
-        previous_route_distance = station_route_distance
-
-    final_leg_distance = (
-        route_distance_miles - previous_route_distance
-    )
-
-    final_conservative_consumption = (
-        final_leg_distance / lower_mpg
-    )
-
-    final_expected_consumption = (
-        final_leg_distance / average_mpg
-    )
-
-    final_arrival_fuel = (
-        current_fuel - final_conservative_consumption
-    )
-
-    if (
-        final_arrival_fuel + FUEL_COMPARISON_TOLERANCE
-        < destination_reserve_gallons
-    ):
+    final_arrival = fuel - burns[-1]
+    if final_arrival < final_reserve:
         return None
-
-    total_expected_consumption += final_expected_consumption
-    total_conservative_consumption += final_conservative_consumption
 
     return {
         "stops": planned_stops,
         "stop_count": len(planned_stops),
-        "total_purchase_gallons": round(total_purchase, 2),
+        "total_purchase_gallons": total_units / UNITS_PER_GALLON,
         "estimated_fuel_cost": round(total_cost, 2),
-        "expected_consumption_gallons": round(
-            total_expected_consumption,
-            2,
-        ),
-        "conservative_consumption_gallons": round(
-            total_conservative_consumption,
-            2,
-        ),
-        "estimated_arrival_fuel_gallons": round(
-            final_arrival_fuel,
-            2,
-        ),
+        "expected_consumption_gallons": round(sum(miles) / average_mpg, 2),
+        "conservative_consumption_gallons": round(sum(miles) / lower_mpg, 2),
+        "estimated_arrival_fuel_gallons": final_arrival / UNITS_PER_GALLON,
         "total_detour_miles": round(
-            sum(
-                stop["distance_from_route_miles"]
-                for stop in planned_stops
-            ),
+            sum(stop["distance_from_route_miles"] for stop in planned_stops),
             3,
         ),
     }
-
-
-

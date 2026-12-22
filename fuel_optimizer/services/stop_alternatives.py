@@ -9,6 +9,7 @@ from fuel_optimizer.services.fuel_calculator import (
 from fuel_optimizer.services.stop_optimizer_utils import (
     FUEL_COMPARISON_TOLERANCE,
     MAX_ALTERNATIVES_PER_STOP,
+    leg_miles,
     round_purchase_up,
 )
 
@@ -30,6 +31,14 @@ def _get_alternative_context(
     )
 
     return {
+        "previous_detour": (
+            previous_stop.get("distance_from_route_miles", 0.0)
+            if previous_stop
+            else 0.0
+        ),
+        "next_detour": (
+            next_stop.get("distance_from_route_miles", 0.0) if next_stop else 0.0
+        ),
         "previous_route_distance": (
             previous_stop["route_distance_miles"] if previous_stop else 0.0
         ),
@@ -74,7 +83,12 @@ def _evaluate_alternative(
     distance_from_previous = station_distance - previous_distance
     arrival_fuel = (
         context["previous_departure_fuel"]
-        - distance_from_previous / lower_mpg
+        - (
+            distance_from_previous
+            + context["previous_detour"]
+            + station.get("distance_from_route_miles", 0.0)
+        )
+        / lower_mpg
     )
     if (
         arrival_fuel + FUEL_COMPARISON_TOLERANCE
@@ -84,7 +98,12 @@ def _evaluate_alternative(
 
     next_leg_distance = next_distance - station_distance
     required_departure_fuel = (
-        next_leg_distance / lower_mpg
+        (
+            next_leg_distance
+            + station.get("distance_from_route_miles", 0.0)
+            + context["next_detour"]
+        )
+        / lower_mpg
         + context["required_arrival_reserve"]
     )
     if (
