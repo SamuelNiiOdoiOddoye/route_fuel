@@ -379,7 +379,17 @@ The GitHub Actions workflow in `.github/workflows/tests.yml` runs the system che
 
 ## Demo and submission runbook
 
-See [docs/demo-and-submission.md](docs/demo-and-submission.md) for the recording checklist, suggested 4–6 minute walkthrough, demonstration requests, and final submission evidence checklist. The guide deliberately distinguishes measured local timings from guaranteed performance and exact optimization over available candidates from real-world dataset completeness.
+### Full backend demonstration
+
+[Watch the complete Route Fuel Optimizer demonstration on YouTube](https://youtu.be/Mp4wN-QPp0I)
+
+This extended walkthrough covers API requests and responses, short- and long-distance routes, fuel-stop optimisation, data integration, performance, caching, and automated testing.
+
+### Short technical presentation
+
+[Watch the 5-minute project overview on Loom](https://www.loom.com/share/c0734add16cb4b79a3d922731e6984cf)
+
+For the recording checklist, suggested walkthrough structure, demonstration requests, and final submission evidence checklist, see [the demo and submission guide](docs/demo-and-submission.md).
 
 ## Repository conventions
 
