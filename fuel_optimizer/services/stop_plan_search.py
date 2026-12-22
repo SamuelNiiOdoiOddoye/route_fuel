@@ -1,4 +1,8 @@
-"""Exact dynamic-programming search for fuel-stop plans.
+"""Dynamic-programming search for fuel-stop plans.
+
+The ``cheapest`` preference is handled by ``cheapest_plan_search``, which can
+carry fuel between stops. The other preferences use the search below, which
+buys only enough to reach the next stop or the destination.
 
 The route is a directed acyclic graph: stations are ordered by their
 projected distance along the route, and an edge exists only when the vehicle
@@ -16,6 +20,7 @@ from dataclasses import dataclass
 from statistics import median
 from typing import Any
 
+from fuel_optimizer.services.cheapest_plan_search import find_cheapest_plan
 from fuel_optimizer.services.fuel_calculator import (
     MINIMUM_FUEL_RESERVE_GALLONS,
 )
@@ -124,9 +129,7 @@ def _station_score(
     detour = float(station["distance_from_route_miles"])
     price_deviation = abs(round(price, 4) - median_price)
 
-    if preference == "cheapest":
-        contributions = (purchase_cost, detour, price_deviation)
-    elif preference == "expensive":
+    if preference == "expensive":
         # The public preference intentionally means highest purchase cost.
         contributions = (-purchase_cost, detour, price_deviation)
     elif preference == "moderate":
@@ -555,13 +558,13 @@ def find_best_plan(
     target_stop_count: int | None,
     preference: str,
 ) -> tuple[dict[str, Any] | None, int | None]:
-    """Return the mathematically optimal feasible stop plan.
+    """Return the best feasible stop plan for the chosen preference.
 
-    The search is exact over the supplied, route-positioned station set.
-    With no target count, a DAG dynamic program runs in O(E), where E is the
-    number of fuel-reachable station-to-station transitions. With a target,
-    a bitset reachability pass identifies the nearest feasible stop count,
-    followed by an exact O(K*E) dynamic program for that count.
+    ``cheapest`` uses the carry-forward search. Other preferences buy only
+    enough for the next leg: without a target count this is a DAG dynamic
+    program in O(E), where E is the number of fuel-reachable station
+    transitions; with one, a bitset pass finds the nearest feasible count,
+    followed by an O(K*E) dynamic program for that count.
     """
     median_price = (
         median(float(station["_price"]) for station in stations)
@@ -578,6 +581,20 @@ def find_best_plan(
         average_mpg=average_mpg,
         destination_reserve_gallons=destination_reserve_gallons,
     )
+
+    if preference == "cheapest":
+        return find_cheapest_plan(
+            stations=stations,
+            route_distance_miles=route_distance_miles,
+            current_fuel_gallons=current_fuel_gallons,
+            tank_capacity_gallons=tank_capacity_gallons,
+            lower_mpg=lower_mpg,
+            average_mpg=average_mpg,
+            destination_reserve_gallons=destination_reserve_gallons,
+            target_stop_count=target_stop_count,
+            median_price=median_price,
+            direct_plan=direct_plan,
+        )
 
     if target_stop_count is None:
         best_label = _find_best_unconstrained(
